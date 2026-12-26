@@ -37,8 +37,10 @@ Pull requests and other branches are NOT tested by CI. The UI and page checks ar
 - Sample material "Aggregate" matches coarse and fine aggregate tests.
 - Environmental conditions print only for cement, fly ash, GGBS, construction and drinking water.
 - Word export is a real .docx with letterhead/footer in Word's header/footer.
+- Sign-in page: the rising building (`web/src/login/scene.ts`, three.js) loads after the form, so signing in never waits for it. It lowers its own quality on slow devices, shows a still picture with reduced motion, and takes the name, logo, tagline and accreditation from Company settings.
 
 ## Recent work (newest first)
+- Animated sign-in page (Sunrise building)
 - 397d8b6 aggregate tests, several sets per sample, warnings
 - bb82dc3 Word footer fix, sharp letterhead, scannable QR, "Tests performed" row
 - ccc77a7 Word export rebuilt

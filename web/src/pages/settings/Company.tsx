@@ -128,7 +128,7 @@ export function CompanySettings() {
             <SimpleGrid cols={{ base: 1, md: 2 }}>
               {[0, 1, 2, 3].map((i) => <TextInput key={i} label={`Highlight ${i + 1}`} placeholder={['NABL accredited testing laboratory', 'Field & lab testing under one roof', 'Traceable, verifiable reports', 'Hyderabad · since 2016'][i]}
                 value={v.login?.highlights?.[i] ?? ''} onChange={(e) => { const h = [...(v.login?.highlights ?? ['', '', '', ''])]; h[i] = e.currentTarget.value; set('login.highlights', h); }} />)}
-              <TextInput label="Brand colour (hex)" placeholder="#1f3a68" value={v.login?.accent ?? ''} onChange={(e) => set('login.accent', e.currentTarget.value)} />
+              <TextInput label="Button colour (hex)" placeholder="#ff8a45" value={v.login?.accent ?? ''} onChange={(e) => set('login.accent', e.currentTarget.value)} />
             </SimpleGrid>
           </Paper>
         </>}
