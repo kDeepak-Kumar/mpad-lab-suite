@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   anchorOf, certCode, formatNumber, DEFAULT_NUMBERING, buildLayout, normalizeObservation, cleanHtml, cleanLayout, deleteCol, deleteRow, evaluateObservation, CIVIL_LAB_TEMPLATES, fillTokens, htmlToText, insertCol, insertRow, mergeCells,
-  pickFormat, refreshRoles, addRowBelow, limitsOf, outOfLimit, sentenceCase, resizeCol, snapTest, splitCell, table, unfillTokens, visibleTable, type TableSection, type TestSnap,
+  pickFormat, refreshRoles, addRowBelow, limitsOf, outOfLimit, sentenceCase, resizeCol, snapTest, splitCell, table, unfillTokens, visibleTable, prefilledObservation, setLabel, addDaysIso, type TableSection, type TestSnap,
 } from '../src/index';
 
 const grid = (t: TableSection) => t.rows.map((r) => r.map((c) => (c.m ? '·' : htmlToText(c.h) || '_') + ((c.rs ?? 1) > 1 ? `↓${c.rs}` : '') + ((c.cs ?? 1) > 1 ? `→${c.cs}` : '')).join(' '));
@@ -90,6 +90,19 @@ function snap(id: number, code: string, header: Record<string, unknown>, grids: 
 const base = { receivedText: '20-10-2026', testDatesText: '20-10-2026', specification: '150 x 150 x 150mm Size cube', source: 'Sample supplied by the customer', condition: 'Satisfactory', notes: ['(*) Details as furnished by the customer.', 'Above test results relate only to the samples tested.'], samples: [{ label: 'Sample-01' }], materialUpper: 'CONCRETE' };
 const customer = { name: 'Example Infra Pvt Ltd', address: '6th Floor, Example Towers\nHyderabad-500 032.', project: 'Pristinia', customerRef: 'EI/QC/Oct/2026', contact: { name: 'R. Kumar', phone: '90000 00000', email: 'qc@example.test' } };
 const all = (l: ReturnType<typeof buildLayout>) => l.sections.map((s) => (s.type === 'table' ? s.rows.map((r) => r.map((c) => htmlToText(c.h)).join('|')).join('\n') : s.type === 'text' ? htmlToText(s.h) : '[auto]')).join('\n');
+
+describe('sets given at registration', () => {
+  it('prefills the heading and one row per cube, and refuses values that do not fit', () => {
+    const { input, issues } = prefilledObservation(tpl('CUBE-COMP'), { grade: 'M25', casting_date: '2026-12-01', age: 28, element: '' }, 3);
+    expect(issues).toEqual([]);
+    expect(input.header).toEqual({ grade: 'M25', casting_date: '2026-12-01', age: 28 });
+    expect(input.grids.cubes.length).toBe(3);
+    expect(Object.values(input.grids.cubes[0]).every((v) => v === null)).toBe(true);
+    expect(setLabel(input.header)).toBe('M25 · 28 days · cast 01-12-2026');
+    for (const bad of [{ grade: 'M999' }, { casting_date: '2026-02-30' }, { age: 0 }, { nope: 'x' }]) expect(prefilledObservation(tpl('CUBE-COMP'), bad).issues.length).toBe(1);
+    expect(addDaysIso('2026-12-30', 28)).toBe('2027-01-27');
+  });
+});
 
 describe('report formats', () => {
   const cube = (id: number, age: number, loads: number[]) => snap(id, 'CUBE-COMP', { grade: 'M30', age, casting_date: '2026-09-22', element: 'Slab RCC, Tower-A' }, { cubes: loads.map((load, i) => ({ id: `C${i + 1}`, l: 150, b: 150, h: 150, mass: 8.3, load })) });

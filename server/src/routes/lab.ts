@@ -5,7 +5,7 @@ import { db, insert, now, parseJson, row, today, toJson } from '../db';
 import { allow, can, h, HttpError, isAdmin, type AuthUser, zBool } from '../auth';
 import { cleanWrite, getRole, mergeCustom } from '../meta';
 import { buildLayout } from '@suite/shared';
-import { audit, buildReportData, extraFieldDefs, getCompany, getObsTemplate, nextNumber, formatWithSeq } from '../services';
+import { audit, buildReportData, extraFieldDefs, getCompany, getObsTemplate, nextNumber, formatWithSeq, setSchema, startSet, withSetLabel } from '../services';
 import { isIsoDate } from '@suite/shared';
 const isoDate = z.string().refine(isIsoDate, 'Enter a valid date (YYYY-MM-DD)');
 
@@ -69,7 +69,7 @@ const sampleSchema = z.object({
   retention_days: z.number().int().min(0).max(3650).nullable().optional(),
   /** Client-specific additional information (supplier, vehicle no., invoice no. …) – fields defined on the client. */
   extra: z.record(z.union([z.string().max(300), z.number(), z.null()])).optional(),
-  tests: z.array(z.object({ catalog_id: z.number(), assigned_to: z.number().nullable().optional(), due_date: isoDate.optional().nullable().or(z.literal('')) })).min(1, 'Add at least one test'),
+  tests: z.array(z.object({ catalog_id: z.number(), assigned_to: z.number().nullable().optional(), due_date: isoDate.optional().nullable().or(z.literal('')), ...setSchema })).min(1, 'Add at least one test').max(200, 'At most 200 tests on one sample'),
 });
 const LIST_LIMIT = 500;
 /** Samples list query: quick-report filter and search (code, ULR, client, site, material, description, customer reference). */
@@ -133,9 +133,10 @@ lab.post('/samples', allow('samples'), h(async (req) => {
     for (const t of tests) {
       const cat = cats.find((c) => c.id === t.catalog_id)!;
       const tpl = await getObsTemplate(cid, cat.obs_template_code, null, trx);
+      const start = startSet(tpl, t, s.received_date);
       const testId = await insert(trx, 'tests', {
-        company_id: cid, sample_id: id, catalog_id: cat.id, template_code: tpl.code, template_version: tpl.version, status: 'pending',
-        assigned_to: t.assigned_to ?? null, due_date: t.due_date || addDays(s.received_date, Number(cat.tat_days ?? 3)), created_at: now(),
+        company_id: cid, sample_id: id, catalog_id: cat.id, template_code: tpl.code, template_version: tpl.version, status: 'pending', ...(start.observation ? { observation: start.observation } : {}),
+        assigned_to: t.assigned_to ?? null, due_date: t.due_date || start.due || addDays(s.received_date, Number(cat.tat_days ?? 3)), created_at: now(),
       });
       if (cat.performed_by === 'vendor') outsourced.set(cat.vendor_id ?? null, [...(outsourced.get(cat.vendor_id ?? null) ?? []), testId]);
     }
@@ -177,7 +178,7 @@ lab.get('/samples/:id', allow('sample.read'), h(async (req) => {
   const s = await db('samples').where({ id: Number(req.params.id), company_id: cid }).first();
   if (!s) throw new HttpError(404, 'Sample not found');
   const tests = await db('tests as t').leftJoin('catalog as k', 'k.id', 't.catalog_id').leftJoin('users as u', 'u.id', 't.assigned_to')
-    .where('t.sample_id', s.id).select('t.id', 't.status', 't.due_date', 't.report_id', 't.template_code', 'k.billing_name', 'k.report_name', 'k.method', 'u.name as assignee');
+    .where('t.sample_id', s.id).orderBy('t.id').select('t.id', 't.status', 't.due_date', 't.report_id', 't.template_code', 't.observation', 'k.billing_name', 'k.report_name', 'k.method', 'u.name as assignee').then((rows) => rows.map(withSetLabel));
   const client = await db('clients').where({ id: s.client_id }).first('id', 'name', 'data');
   const r0 = row(s, ['data']) as Record<string, any>;
   return { ...r0, custom: r0.data?.custom ?? {}, extra: r0.data?.extra ?? {}, extraFields: extraFieldDefs(client), client: client ? { id: client.id, name: client.name } : null, tests };
@@ -243,9 +244,9 @@ lab.get('/tests', allow('test.read'), h(async (req, res) => {
     });
   res.setHeader('X-Total-Count', String(Number((await base().count({ n: 't.id' }).first())?.n ?? 0)));
   const q = base().select('t.id', 't.status', 't.due_date', 't.sample_id', 't.report_id', 't.started_at', 't.completed_at', 't.submitted_at', 't.reviewed_at', 't.review_note', 't.template_code',
-    's.code as sample_code', 's.material', 's.accreditation', 's.received_date', 's.client_id', 'c.name as client_name', 'k.report_name', 'k.billing_name', 'k.nabl', 'u.name as assignee', 't.assigned_to');
+    's.code as sample_code', 's.material', 's.accreditation', 's.received_date', 's.client_id', 'c.name as client_name', 'k.report_name', 'k.billing_name', 'k.nabl', 'u.name as assignee', 't.assigned_to', 't.observation');
   // open work: most urgent first; every status ("All"): newest first, so newly registered tests always show
-  return (req.query.status ? q.orderBy([{ column: 't.due_date' }, { column: 't.id' }]) : q.orderBy('t.id', 'desc')).limit(LIST_LIMIT);
+  return (req.query.status ? q.orderBy([{ column: 't.due_date' }, { column: 't.id' }]) : q.orderBy('t.id', 'desc')).limit(LIST_LIMIT).then((rows: any[]) => rows.map(withSetLabel));
 }));
 lab.get('/tests/:id', allow('test.read'), h(async (req) => {
   const cid = req.user.company_id;
@@ -263,8 +264,10 @@ lab.get('/tests/:id', allow('test.read'), h(async (req) => {
   const equipment = cats.length ? (await db('equipment').where({ company_id: cid, active: true }).whereIn('category', cats)).map((e) => row(e, ['data'])) : [];
   const history = await db('audit_log').where({ company_id: cid, entity: 'test', entity_id: t.id }).orderBy('id', 'desc');
   const names = new Map(users.map((u) => [u.id, u.name]));
+  // the other sets of this test on the sample (M20, M25 …), to move between their sheets
+  const sets = (await db('tests').where({ sample_id: t.sample_id, catalog_id: t.catalog_id, company_id: cid }).orderBy('id').select('id', 'status', 'observation')).map(withSetLabel);
   const qc = sample.quick ? parseJson<{ quickCustomer?: Record<string, string> }>(sample.data, {}).quickCustomer ?? null : null; // quick report: customer as typed
-  return { ...t, sample, client: qc ? { id: null, name: `${qc.name} (quick report)`, address: qc.address ?? '' } : client, site, catalog: row(catalog, []), template, equipment, users,
+  return { ...t, sample, client: qc ? { id: null, name: `${qc.name} (quick report)`, address: qc.address ?? '' } : client, site, catalog: row(catalog, []), template, equipment, users, sets,
     enteredBy: names.get(t.entered_by as number), reviewedBy: names.get(t.reviewed_by as number),
     history: history.map((x) => ({ ...row(x, ['detail']), user: names.get(x.user_id) })) };
 }));
@@ -526,14 +529,14 @@ lab.get('/reports/pending-tests', h(async (req) => {
       .andWhere((w) => w.whereNull('t.report_id').orWhereIn('d.status', ['cancelled', 'issued']))
       .select('t.id', 't.sample_id', 's.code as sample_code', 's.client_id', 'c.name as client_name', 's.material', 's.accreditation', 'k.report_name', 'k.billing_name', 't.completed_at', 't.template_code', 't.observation',
         db.raw("CASE WHEN d.status = 'issued' THEN d.number ELSE NULL END as reported_in"))
-      .orderBy('s.id').then((rows) => rows.map(({ observation, ...r }) => ({ ...r, age: ageOf(observation) })));
+      .orderBy('s.id').then((rows) => rows.map((r) => ({ ...withSetLabel(r), age: ageOf(r.observation) })));
   }
   return db('tests as t').join('samples as s', 's.id', 't.sample_id').leftJoin('clients as c', 'c.id', 's.client_id').leftJoin('catalog as k', 'k.id', 't.catalog_id')
     .leftJoin('documents as d', 'd.id', 't.report_id')
     .where('t.company_id', cid).andWhere('t.status', 'accepted').andWhere((w) => w.whereNull('t.report_id').orWhere('d.status', 'cancelled'))
     .andWhere((w) => w.whereNull('s.quick').orWhere('s.quick', false))
     .select('t.id', 't.sample_id', 's.code as sample_code', 's.client_id', 'c.name as client_name', 's.material', 's.accreditation', 'k.report_name', 'k.billing_name', 't.completed_at', 't.template_code', 't.observation')
-    .orderBy('s.id').then((rows) => rows.map(({ observation, ...r }) => ({ ...r, age: ageOf(observation) })));
+    .orderBy('s.id').then((rows) => rows.map((r) => ({ ...withSetLabel(r), age: ageOf(r.observation) })));
 }));
 /** Accepted tests that are already on a report draft (so Prepare report can point to the draft instead of looking empty). */
 lab.get('/reports/on-drafts', h(async (req) => {

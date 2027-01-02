@@ -425,6 +425,39 @@ export function normalizeObservation(t: ObservationTemplate, input: ObservationI
   return { input: { ...input, header, constants, grids }, issues };
 }
 
+/** Date (YYYY-MM-DD) a number of days later. */
+export const addDaysIso = (d: string, n: number) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return Number.isNaN(x.getTime()) ? '' : x.toISOString().slice(0, 10); };
+
+/** Tells the sets of one test apart in lists: "M25 · 28 days · cast 01-12-2026", "12 mm". */
+export function setLabel(header: Record<string, unknown> | null | undefined): string {
+  const v = (k: string) => String(header?.[k] ?? '').trim();
+  const cast = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v('casting_date'));
+  return [v('grade'), v('dia') && `${v('dia').replace(/\s*mm$/, '')} mm`, v('age') && `${v('age')} days`, cast && `cast ${cast[3]}-${cast[2]}-${cast[1]}`].filter(Boolean).join(' · ');
+}
+
+/**
+ * Observation sheet prepared at registration: the heading given for the set and one empty row per specimen.
+ * Returns what is wrong instead when a value does not fit the sheet.
+ */
+export function prefilledObservation(t: ObservationTemplate, header: Record<string, unknown>, rows?: number): { input: ObservationInput; issues: string[] } {
+  const issues: string[] = [];
+  const clean: ObservationInput['header'] = {};
+  for (const [k, v] of Object.entries(header)) {
+    if (v === null || v === undefined || v === '') continue;
+    const f = t.headerFields.find((x) => x.key === k);
+    if (!f) { issues.push(`"${k}" is not on the observation sheet`); continue; }
+    if (f.type === 'select' && f.options && !f.options.includes(String(v))) issues.push(`${f.label}: "${v}" is not in the list`);
+    if (f.type === 'date' && (!/^\d{4}-\d{2}-\d{2}$/.test(String(v)) || addDaysIso(String(v), 0) !== v)) issues.push(`${f.label}: enter a valid date`);
+    if (k === 'age' && !(Number(v) > 0 && Number(v) <= 999)) issues.push(`${f.label}: enter the number of days`);
+    clean[k] = v as string | number;
+  }
+  const grids: ObservationInput['grids'] = {};
+  const g = t.grids[0];
+  if (rows && g && !g.fixedRows) grids[g.key] = Array.from({ length: rows }, () => Object.fromEntries(g.columns.filter((c) => c.input).map((c) => [c.key, null])));
+  const n = normalizeObservation(t, { header: clean, constants: {}, equipment: {}, grids });
+  return { input: n.input, issues: [...issues, ...n.issues] };
+}
+
 /** Everything on the report that can be switched on or off for a test, with its template default. */
 export function reportParts(t: ObservationTemplate): { key: string; label: string; kind: 'row' | 'table' | 'chart' | 'info' | 'text'; on: boolean }[] {
   return [

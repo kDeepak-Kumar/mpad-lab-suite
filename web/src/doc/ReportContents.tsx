@@ -53,7 +53,7 @@ export function ReportContents({ data, onChange, disabled }: { data: Record<stri
   const extra = (data.extra ?? []) as { key: string; label: string; value: string; sample?: string }[];
   const extraKeys = [...new Map(extra.map((x) => [x.key, x.label])).entries()];
   const c = data.customer;
-  const fmtLabel = (t: TestSnap) => `${t.name}${t.header.age ? ` – ${t.header.age} days` : ''}${t.header.dia ? ` – ${t.header.dia} mm` : ''}${t.sampleLabel || (data.samples ?? []).length > 1 ? ` (${t.sampleLabel || t.sampleCode})` : ''}`;
+  const fmtLabel = (t: TestSnap) => `${t.name}${t.code === 'CUBE-COMP' && t.header.grade ? ` – ${t.header.grade}` : ''}${t.header.age ? ` – ${t.header.age} days` : ''}${t.header.dia ? ` – ${t.header.dia} mm` : ''}${t.sampleLabel || (data.samples ?? []).length > 1 ? ` (${t.sampleLabel || t.sampleCode})` : ''}`;
   return (
     <Stack gap="sm">
       <Paper withBorder p="sm">

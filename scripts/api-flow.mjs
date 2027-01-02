@@ -643,6 +643,20 @@ console.log('26. Test-specific report formats, split reports, client fields, edi
   const sv = await api('frontdesk', 'GET', `/samples/${smp.id}`);
   expect(sv.extra.vehicle_no === 'TS 08 UH 9299' && sv.extraFields.length === 3, 'additional information captured on the sample');
   const ts = sv.tests.sort((a, b) => a.id - b.id);
+  // cube sets by grade: M20 – 1 set, M25 – 2 sets, each with its own prefilled sheet
+  {
+    const plus = (d, n) => new Date(new Date(d + 'T00:00:00Z').getTime() + n * 864e5).toISOString().slice(0, 10);
+    const reg = (tests) => ({ client_id: client.id, site_id: site.id, material: 'Concrete', received_date: today, accreditation: cube.nabl ? 'NABL' : 'Non-NABL', tests });
+    const set = (grade, d, age) => ({ catalog_id: cube.id, assigned_to: tech.id, rows: 3, header: { grade, casting_date: plus(today, -d), age } });
+    const multi = await api('frontdesk', 'POST', '/samples', reg([set('M20', 5, 7), set('M25', 20, 28), set('M25', 20, 28)]));
+    const mv = await api('frontdesk', 'GET', `/samples/${multi.id}`);
+    expect(mv.tests.map((t) => t.set_label.split(' · ').slice(0, 2).join(' ')).join() === 'M20 7 days,M25 28 days,M25 28 days', 'cube sets registered by grade: M20 – 1 set, M25 – 2 sets');
+    expect(mv.tests.map((t) => t.due_date).join() === [plus(today, 2), plus(today, 8), plus(today, 8)].join(), 'each cube set is due on its casting date + age');
+    const one = await api('tech', 'GET', `/tests/${mv.tests[1].id}`);
+    expect(one.status === 'pending' && one.observation.header.grade === 'M25' && one.observation.grids.cubes.length === 3 && one.sets.length === 3, 'observation sheet opens with the grade, casting date and 3 rows; lists the other sets');
+    expect(await fail(() => api('frontdesk', 'POST', '/samples', reg([set('M999', 5, 7)]))), 'a grade that is not on the sheet is refused');
+    expect(await fail(() => api('frontdesk', 'POST', '/samples', reg([set('M20', -3, 7)]))), 'a casting date after the received date is refused');
+  }
   const ages = [3, 7, 28];
   for (const [i, t] of ts.entries()) {
     const loads = [[400, 410, 420], [600, 610, 620], [879.8, 871.7, 842.4]][i];

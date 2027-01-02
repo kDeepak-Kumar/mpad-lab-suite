@@ -5,6 +5,7 @@ import { ActionIcon, Alert, Button, Group, Menu, Modal, MultiSelect, NumberInput
 import { IconArchive, IconCheck, IconDots, IconFileAnalytics, IconPencil, IconPlus, IconPrinter, IconTruckDelivery } from '@tabler/icons-react';
 import { JOB_STATUS } from './Outsourcing';
 import { api, dmy, fail, listTotal, ok, useApi, localToday } from '../api';
+import { CUBE_CODE, CubeSets, cubeLinesMissing, cubeTests, newCubeLine, type CubeLine } from '../components/CubeSets';
 import { materialMatches } from '@suite/shared';
 import { useCan, useFields, useMe, isAdmin } from '../ctx';
 import { PageHeader, Pill, SkeletonRows, StatusBadge, TypeBadge } from '../components/ui';
@@ -24,6 +25,8 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
   const [tests, setTests] = useState<string[]>([]);
   /** sets per test (two sets of cubes, three diameters of steel…): each set is its own test with its own sheet */
   const [sets, setSets] = useState<Record<string, number>>({});
+  /** cube tests: a line per grade / casting date with its number of sets */
+  const [cubes, setCubes] = useState<CubeLine[]>([newCubeLine()]);
   const { data: client } = useApi<any>(v.client_id ? `/clients/${v.client_id}` : null, [v.client_id]);
   const [tech, setTech] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -33,6 +36,7 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
   }, [catalog]);
   const testable = (catalog ?? []).filter((c) => c.active && c.obs_template_code);
   const chosen = testable.filter((c) => tests.includes(String(c.id)));
+  const cubeCat = chosen.find((c) => c.obs_template_code === CUBE_CODE);
   const outOfScope = v.accreditation === 'NABL' ? chosen.filter((c) => !c.nabl) : [];
   const missing = missingRequired(fields as never, v);
   const [savedAny, setSavedAny] = useState(false);
@@ -43,7 +47,7 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
       let r: any;
       try { r = await api<any>(`/samples${force ? '?force=1' : ''}`, { quiet: true, body: {
         ...rest, client_id: Number(v.client_id), site_id: v.site_id ? Number(v.site_id) : null, work_order_id: v.work_order_id ? Number(v.work_order_id) : null,
-        tests: tests.flatMap((id) => Array.from({ length: Math.max(1, Math.min(20, sets[id] ?? 1)) }, () => ({ catalog_id: Number(id), assigned_to: tech ? Number(tech) : null }))),
+        tests: tests.flatMap((id): object[] => String(cubeCat?.id) === id ? cubeTests(Number(id), cubes).map((t) => ({ ...t, assigned_to: tech ? Number(tech) : null })) : Array.from({ length: Math.max(1, Math.min(20, sets[id] ?? 1)) }, () => ({ catalog_id: Number(id), assigned_to: tech ? Number(tech) : null }))),
       } }); } catch (e: any) {
         // a likely duplicate: ask, then register anyway if confirmed
         if (e?.status === 409 && window.confirm(`${e.message}. Register it anyway?`)) { setBusy(false); return save(another, true); }
@@ -53,13 +57,13 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
       ok(`Sample ${r.code} registered${r.ulr ? ` · ULR ${r.ulr}` : ''}`);
       if (!another) { onClose(true); return; }
       // next sample from the same delivery: keep the client, site, work order, report type and receipt details
-      setSavedAny(true); setTests([]); setV({ ...v, description: '', sample_label: '', quantity: '', extra: {} });
+      setSavedAny(true); setTests([]); setSets({}); setCubes([newCubeLine()]); setV({ ...v, description: '', sample_label: '', quantity: '', extra: {} });
     } finally { setBusy(false); }
   };
   const S_SAMPLE = ['material', 'description', 'specification', 'sample_label', 'quantity', 'packing', 'condition'];
   const S_RECEIPT = ['received_date', 'received_time', 'source', 'customer_ref', 'customer_ref_date', 'test_location'];
   const needs = (keys: string[] | null) => (fields as any[]).some((f) => missing.includes(f.label) && (keys ? keys.includes(f.key) : ![...S_SAMPLE, ...S_RECEIPT, 'accreditation'].includes(f.key)));
-  const blockers = [!v.client_id && 'Client', !tests.length && 'Tests', ...missing].filter(Boolean) as string[];
+  const blockers = [!v.client_id && 'Client', !tests.length && 'Tests', ...(cubeCat ? cubeLinesMissing(cubes, v.received_date) : []), ...missing].filter(Boolean) as string[];
   const blocked = blockers.length > 0 || (outOfScope.length > 0 && !isAdmin(me));
   return (
     <Sheet title="Register sample" subtitle={<>The job code is assigned when you save.{v.accreditation === 'NABL' ? ' The ULR is given to the test report when it is signed.' : ''}</>} onClose={() => onClose(savedAny)}
@@ -92,10 +96,11 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
                 value={tests} onChange={setTests} />
             );
           })()}
-          {chosen.length > 0 && (
+          {cubeCat && <CubeSets lines={cubes} onChange={setCubes} received={v.received_date} />}
+          {chosen.some((c) => c !== cubeCat) && (
             <Stack gap={4} style={{ gridColumn: '1 / -1' }}>
-              <Text size="xs" c="dimmed">Sets – enter 2 or more when the sample has several sets of the same test (e.g. two sets of 3 cubes, or bars of three diameters). Each set gets its own observation sheet and its own lines on the report.</Text>
-              {chosen.map((c) => (
+              <Text size="xs" c="dimmed">Sets – enter 2 or more when the sample has several sets of the same test (e.g. bars of three diameters). Each set gets its own observation sheet and its own lines on the report.</Text>
+              {chosen.filter((c) => c !== cubeCat).map((c) => (
                 <Group key={c.id} gap="xs" wrap="nowrap">
                   <Text size="sm" style={{ flex: 1 }} truncate>{c.report_name || c.billing_name}</Text>
                   <NumberInput aria-label={`Sets of ${c.report_name || c.billing_name}`} w={90} size="xs" min={1} max={20} value={sets[String(c.id)] ?? 1} onChange={(x) => setSets({ ...sets, [String(c.id)]: Math.max(1, Math.min(20, Number(x) || 1)) })} suffix=" set(s)" />
@@ -187,7 +192,7 @@ export function SamplesPage() {
           {sample.tests.map((t: any) => { const ok2 = ['accepted', 'reported'].includes(t.status); return (
             <a key={t.id} className="qv-row" onClick={() => nav(`/tests/${t.id}`)} role="link" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && nav(`/tests/${t.id}`)}>
               <span className={`qv-tick${ok2 ? ' on' : ''}`}>{ok2 && <IconCheck size={12} stroke={2.6} />}</span>
-              <span style={{ flex: 1, minWidth: 0 }}><span className="qv-row-t">{t.report_name || t.billing_name}</span><small>{[t.assignee, t.due_date && `due ${dmy(t.due_date)}`].filter(Boolean).join(' · ')}</small></span>
+              <span style={{ flex: 1, minWidth: 0 }}><span className="qv-row-t">{t.report_name || t.billing_name}</span><small>{[t.set_label, t.assignee, t.due_date && `due ${dmy(t.due_date)}`].filter(Boolean).join(' · ')}</small></span>
               <StatusBadge status={t.status} />
             </a>); })}
         </div>

@@ -29,7 +29,7 @@ export function TestsPage() {
         <Tabs.List><Tabs.Tab value="mine">My tests</Tabs.Tab><Tabs.Tab value="open">All open</Tabs.Tab><Tabs.Tab value="review">To review</Tabs.Tab><Tabs.Tab value="accepted">Accepted</Tabs.Tab><Tabs.Tab value="all">All</Tabs.Tab></Tabs.List>
       </Tabs>
       <ListView id={`tests-${tab}`} rows={data} total={listTotal(data)} onServerSearch={setSq} onRow={(t) => nav(`/tests/${t.id}`)} empty={({ mine: 'No tests are assigned to you right now.', open: 'No tests are open. New ones appear when samples are registered.', review: 'Nothing is waiting for review.', accepted: 'No accepted tests are waiting for a report.' } as Record<string, string>)[tab] ?? 'No tests yet.'} columns={[
-        { key: 'test', label: 'Test', value: (t) => t.report_name || t.billing_name, render: (t) => <Text size="sm" fw={550}>{t.report_name || t.billing_name}</Text>, filter: 'select' },
+        { key: 'test', label: 'Test', value: (t) => t.report_name || t.billing_name, render: (t) => <><Text size="sm" fw={550}>{t.report_name || t.billing_name}</Text>{t.set_label && <Text size="xs" c="dimmed">{t.set_label}</Text>}</>, filter: 'select' },
         { key: 'sample_code', label: 'Job code' }, { key: 'accreditation', label: 'Type', type: 'badge' }, { key: 'client_name', label: 'Client', filter: 'select' },
         { key: 'assignee', label: 'Assigned', filter: 'select' },
         { key: 'due_date', label: 'Due', type: 'date', render: (t) => (t.due_date && t.due_date < today && ['pending', 'in_progress', 'returned'].includes(t.status) ? <Pill tone="bad">Overdue · {dmy(t.due_date)}</Pill> : t.due_date === today && ['pending', 'in_progress', 'returned'].includes(t.status) ? <Pill tone="warn">Today</Pill> : <span className="tnum">{dmy(t.due_date)}</span>) },
@@ -140,6 +140,14 @@ export function TestSheetPage() {
       {t.status === 'returned' && t.review_note && <Alert color="red" mb="sm" title={`Returned by ${t.reviewedBy ?? 'reviewer'}`}>{t.review_note}</Alert>}
       {t.status === 'submitted' && !canReview && <Alert mb="sm">Submitted on {new Date(t.submitted_at).toLocaleString('en-IN')} – waiting for review. The sheet is locked.</Alert>}
       {tpl.instructions && editable && <Alert variant="light" mb="sm">{tpl.instructions}</Alert>}
+      {t.sets?.length > 1 && (
+        <Group gap={6} mb="sm" className="no-print" role="group" aria-label="Sets on this sample">
+          <Text size="sm" fw={600}>Sets on this sample</Text>
+          {t.sets.map((x: any, i: number) => <Button key={x.id} size="compact-sm" variant={x.id === t.id ? 'filled' : 'default'} aria-current={x.id === t.id ? 'page' : undefined}
+            leftSection={['submitted', 'accepted', 'reported'].includes(x.status) ? <IconCheck size={13} /> : undefined}
+            onClick={async () => { if (x.id === t.id) return; if (dirty && editable) { if (t.status === 'returned') { if (!window.confirm('Leave this sheet without saving your changes?')) return; } else await save(); } nav(`/tests/${x.id}`); }}>Set {i + 1}{x.set_label ? ` · ${x.set_label.split(' · ').slice(0, 2).join(' · ')}` : ''}</Button>)}
+        </Group>
+      )}
       <Grid>
         <Grid.Col span={{ base: 12, xl: 8 }}>
           <div className="print-root">
