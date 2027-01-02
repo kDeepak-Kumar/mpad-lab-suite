@@ -33,6 +33,8 @@ export interface GridColumn {
   options?: string[];
   /** Helper calculation not shown on the sheet (still usable in formulas). */
   hidden?: boolean;
+  /** Input that differs from row to row: a blank cell uses this constant of the sheet (e.g. the calibrated cutter mass). */
+  defaultFrom?: string;
 }
 export interface Grid {
   key: string; label: string; columns: GridColumn[];
@@ -207,7 +209,7 @@ export function evaluateObservation(t: ObservationTemplate, input: ObservationIn
     for (const c of g.columns) {
       rows.forEach((r, i) => {
         if (c.formula) out[i][c.key] = evaluate(c.formula, scope(out[i]));
-        else { const raw = r[c.key]; out[i][c.key] = c.text || c.options ? (raw === undefined || raw === '' ? null : raw as Value) : toNum(raw) ?? (typeof raw === 'string' && raw !== '' ? raw : null); }
+        else { const raw = r[c.key]; out[i][c.key] = c.text || c.options ? (raw === undefined || raw === '' ? null : raw as Value) : toNum(raw) ?? (typeof raw === 'string' && raw !== '' ? raw : null); if (c.defaultFrom && out[i][c.key] === null) out[i][c.key] = scalars[c.defaultFrom] ?? null; }
       });
       scalars[`${g.key}.${c.key}`] = out.map((r) => r[c.key]);
     }
@@ -365,7 +367,10 @@ export function validateTemplate(t: ObservationTemplate): { where: string; messa
   for (const g of t.grids) dup(`Table "${g.label || g.key}"`, g.columns.map((c) => c.key));
   const f = (where: string, src?: string) => { const m = src ? formulaIssue(src, names) : null; if (m) out.push({ where, message: m }); };
   for (const d of t.derived) f(`Derived "${d.label}"`, d.formula);
-  for (const g of t.grids) for (const c of g.columns) f(`Column "${c.label}" in "${g.label}"`, c.formula);
+  for (const g of t.grids) for (const c of g.columns) {
+    f(`Column "${c.label}" in "${g.label}"`, c.formula);
+    if (c.defaultFrom && !t.constants.some((k) => k.key === c.defaultFrom)) out.push({ where: `Column "${c.label}" in "${g.label}"`, message: `Constant "${c.defaultFrom}" does not exist` });
+  }
   for (const r of t.results) f(`Result "${r.label}"`, r.formula);
   for (const c of t.checks) f(`Check "${c.message}"`, c.when);
   for (const r of t.reportRows) { if (!names.has(r.result)) out.push({ where: `Report row "${r.name}"`, message: `Result "${r.result}" does not exist` }); f(`Report row "${r.name}" requirement`, r.specFormula); }
@@ -423,6 +428,36 @@ export function normalizeObservation(t: ObservationTemplate, input: ObservationI
     });
   }
   return { input: { ...input, header, constants, grids }, issues };
+}
+
+/**
+ * Readings of a sheet carried over to a newer version of the same template. Values stay under the same table, row and
+ * column; the soil sieve analysis moved its readings into two tables (whole sample, and the washed portion).
+ */
+export function carryObservation(next: ObservationTemplate, old: ObservationInput): ObservationInput {
+  const base = emptyInput(next);
+  const src: ObservationInput['grids'] = { ...(old.grids ?? {}) };
+  if (next.code === 'GRADATION-SOIL' && src.sv && !src.cg && next.grids.some((g) => g.key === 'cg')) { src.cg = src.sv.slice(0, 4); src.fg = src.sv.slice(4, 7); delete src.sv; }
+  const grids = Object.fromEntries(next.grids.map((g) => {
+    const rows = base.grids[g.key], from = src[g.key] ?? [];
+    const n = g.fixedRows ? rows.length : Math.max(rows.length, from.length);
+    return [g.key, Array.from({ length: n }, (_, i) => {
+      const row = { ...(rows[i] ?? {}) };
+      for (const c of g.columns) if (c.input && from[i]?.[c.key] !== undefined) row[c.key] = from[i][c.key];
+      return row;
+    })];
+  }));
+  const pick = <T,>(o: Record<string, T> | undefined, keys: string[]) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => keys.includes(k)));
+  return { ...old, header: pick(old.header, next.headerFields.map((f) => f.key)), constants: pick(old.constants, next.constants.map((c) => c.key)), equipment: pick(old.equipment, (next.equipment ?? []).map((e) => e.key)), grids };
+}
+
+/** IS 516 and IS 456 report the average of three cubes: a sheet with more readings holds several sets. */
+export const CUBES_PER_SET = 3;
+/** Cube sheet with more than one set: the filled rows, three by three. Null when it holds a single set. */
+export function splitCubeRows(rows: ObservationInput['grids'][string]): ObservationInput['grids'][string][] | null {
+  const filled = rows.filter((r) => r.load !== null && r.load !== undefined && r.load !== '');
+  if (filled.length <= CUBES_PER_SET) return null;
+  return Array.from({ length: Math.ceil(filled.length / CUBES_PER_SET) }, (_, i) => filled.slice(i * CUBES_PER_SET, (i + 1) * CUBES_PER_SET));
 }
 
 /** Date (YYYY-MM-DD) a number of days later. */

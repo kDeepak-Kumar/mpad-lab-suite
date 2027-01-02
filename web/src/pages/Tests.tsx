@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ActionIcon, Alert, Button, Checkbox, Grid, Group, Menu, Paper, Select, SimpleGrid, Stack, Tabs, Text, TextInput, Textarea, Timeline, Modal, Badge, List, Tooltip } from '@mantine/core';
 import { IconAlertTriangle, IconCopy, IconCheck, IconDots, IconPrinter, IconTemplate, IconTestPipe } from '@tabler/icons-react';
-import { emptyInput, envApplies, evaluateObservation, normalizeObservation, parseNumberInput, reportParts, formatValue, chartSeries, allCharts, fillRefs, boreLogData, renderSampleCalc, TEST_STATUS_LABEL, type ObservationInput, type ObservationTemplate } from '@suite/shared';
+import { emptyInput, envApplies, evaluateObservation, splitCubeRows, normalizeObservation, parseNumberInput, reportParts, formatValue, chartSeries, allCharts, fillRefs, boreLogData, renderSampleCalc, TEST_STATUS_LABEL, type ObservationInput, type ObservationTemplate } from '@suite/shared';
 import { api, dmy, fail, listTotal, ok, useApi, localToday } from '../api';
 import { useMe, hasRole } from '../App';
 import { useCan, isAdmin } from '../ctx';
@@ -12,6 +12,22 @@ import { LineChart } from '../doc/Chart';
 import { BoreLog, SoilLegend } from '../doc/BoreLog';
 import { AdminDelete, RecordInfo } from '../components/RecordAdmin';
 
+const STEPS = ['returned', 'pending', 'in_progress', 'submitted', 'accepted', 'reported'];
+/** One line per test of a sample: its sets are opened from the sheet, so several sets do not look like several tests. */
+function groupSets(rows: any[] | null): any[] | null {
+  if (!rows) return rows;
+  const by = new Map<string, any[]>();
+  for (const t of rows) { const k = `${t.sample_id}|${t.catalog_id ?? `t${t.id}`}`; by.set(k, [...(by.get(k) ?? []), t]); }
+  return [...by.values()].map((g) => {
+    if (g.length === 1) return { ...g[0], sets: 1 };
+    const sets = [...g].sort((a, b) => a.id - b.id);
+    // the line shows, and opens, the set that is furthest behind
+    const next = [...sets].sort((a, b) => STEPS.indexOf(a.status) - STEPS.indexOf(b.status))[0];
+    const open = sets.filter((t) => t.status === next.status && t.due_date).map((t) => t.due_date).sort();
+    return { ...next, sets: sets.length, set_labels: [...new Set(sets.map((t) => t.set_label).filter(Boolean))], due_date: open[0] ?? next.due_date, assignee: [...new Set(sets.map((t) => t.assignee).filter(Boolean))].join(', ') || null };
+  });
+}
+
 export function TestsPage() {
   const me = useMe();
   const [sp, setSp] = useSearchParams();
@@ -20,6 +36,8 @@ export function TestsPage() {
   const [sq, setSq] = useState('');
   const path = `/tests${q}${sq ? `${q ? '&' : '?'}q=${encodeURIComponent(sq)}` : ''}`;
   const { data } = useApi<any[]>(path, [tab, sq]);
+  const rows = useMemo(() => groupSets(data), [data]);
+  const all = listTotal(data);
   const nav = useNavigate();
   const today = localToday();
   return (
@@ -28,10 +46,10 @@ export function TestsPage() {
       <Tabs value={tab} onChange={(t) => setSp({ tab: t ?? 'open' })} mb="sm">
         <Tabs.List><Tabs.Tab value="mine">My tests</Tabs.Tab><Tabs.Tab value="open">All open</Tabs.Tab><Tabs.Tab value="review">To review</Tabs.Tab><Tabs.Tab value="accepted">Accepted</Tabs.Tab><Tabs.Tab value="all">All</Tabs.Tab></Tabs.List>
       </Tabs>
-      <ListView id={`tests-${tab}`} rows={data} total={listTotal(data)} onServerSearch={setSq} onRow={(t) => nav(`/tests/${t.id}`)} empty={({ mine: 'No tests are assigned to you right now.', open: 'No tests are open. New ones appear when samples are registered.', review: 'Nothing is waiting for review.', accepted: 'No accepted tests are waiting for a report.' } as Record<string, string>)[tab] ?? 'No tests yet.'} columns={[
-        { key: 'test', label: 'Test', value: (t) => t.report_name || t.billing_name, render: (t) => <><Text size="sm" fw={550}>{t.report_name || t.billing_name}</Text>{t.set_label && <Text size="xs" c="dimmed">{t.set_label}</Text>}</>, filter: 'select' },
+      <ListView id={`tests-${tab}`} rows={rows} total={data && all !== undefined && all > data.length ? all : undefined} onServerSearch={setSq} onRow={(t) => nav(`/tests/${t.id}`)} empty={({ mine: 'No tests are assigned to you right now.', open: 'No tests are open. New ones appear when samples are registered.', review: 'Nothing is waiting for review.', accepted: 'No accepted tests are waiting for a report.' } as Record<string, string>)[tab] ?? 'No tests yet.'} columns={[
+        { key: 'test', label: 'Test', value: (t) => t.report_name || t.billing_name, render: (t) => <><Text size="sm" fw={550}>{t.report_name || t.billing_name}</Text>{t.sets > 1 ? <Text size="xs" c="dimmed">{t.sets} sets{t.set_labels.length ? `: ${t.set_labels.slice(0, 3).join(' | ')}${t.set_labels.length > 3 ? ' …' : ''}` : ''}</Text> : t.set_label && <Text size="xs" c="dimmed">{t.set_label}</Text>}</>, filter: 'select' },
         { key: 'sample_code', label: 'Job code' }, { key: 'accreditation', label: 'Type', type: 'badge' }, { key: 'client_name', label: 'Client', filter: 'select' },
-        { key: 'assignee', label: 'Assigned', filter: 'select' },
+        { key: 'assignee', label: 'Assigned', filter: 'select' }, { key: 'sets', label: 'Sets', type: 'number', hidden: true },
         { key: 'due_date', label: 'Due', type: 'date', render: (t) => (t.due_date && t.due_date < today && ['pending', 'in_progress', 'returned'].includes(t.status) ? <Pill tone="bad">Overdue · {dmy(t.due_date)}</Pill> : t.due_date === today && ['pending', 'in_progress', 'returned'].includes(t.status) ? <Pill tone="warn">Today</Pill> : <span className="tnum">{dmy(t.due_date)}</span>) },
         { key: 'status', label: 'Status', type: 'status' }]} />
     </>
@@ -98,6 +116,23 @@ export function TestSheetPage() {
     if (dirty || t.status === 'pending') await save();
     await api(`/tests/${t.id}/submit`, { method: 'POST' }); ok('Submitted for review'); reload();
   };
+  const splitSets = async () => {
+    setBusy(true);
+    try {
+      if (dirty) await save('Cubes split into sets of 3');
+      const r = await api<{ ids: number[]; report: { id: number; layoutKept: boolean } | null }>(`/tests/${t.id}/split-sets`, { body: { reason: 'Cubes split into sets of 3' } });
+      ok(`Split into ${r.ids.length} sets – each has its own average.${r.report ? r.report.layoutKept ? ' Open the report draft and press “Rebuild layout”.' : ' The report draft is updated.' : ''}`);
+      await reload();
+    } finally { setBusy(false); }
+  };
+  const useNewSheet = async () => {
+    setBusy(true);
+    try {
+      if (dirty) await save('Moved to the new observation sheet');
+      await api(`/tests/${t.id}/upgrade-sheet`, { method: 'POST' });
+      ok('New sheet opened – check the readings that were carried over'); await reload();
+    } finally { setBusy(false); }
+  };
   const review = async (action: 'accept' | 'return', note?: string) => {
     if (dirty) await save();
     await api(`/tests/${t.id}/review`, { body: { action, note } }); ok(action === 'accept' ? 'Accepted – ready for the report' : 'Returned to the technician'); reload();
@@ -105,6 +140,7 @@ export function TestSheetPage() {
   const inputIssues = normalizeObservation(tpl, obs).issues;
   const errors = [...result.checks.filter((c) => c.level === 'error'), ...inputIssues.map((m) => ({ level: 'error' as const, message: m }))];
   const s = t.sample;
+  const cubeSets = tpl.code === 'CUBE-COMP' ? splitCubeRows(obs.grids.cubes ?? []) : null;
 
   return (
     <>
@@ -139,6 +175,9 @@ export function TestSheetPage() {
       </header>
       {t.status === 'returned' && t.review_note && <Alert color="red" mb="sm" title={`Returned by ${t.reviewedBy ?? 'reviewer'}`}>{t.review_note}</Alert>}
       {t.status === 'submitted' && !canReview && <Alert mb="sm">Submitted on {new Date(t.submitted_at).toLocaleString('en-IN')} – waiting for review. The sheet is locked.</Alert>}
+      {t.newer_sheet && editable && <Alert variant="light" mb="sm" className="no-print" title="There is a newer version of this observation sheet">
+        <Group justify="space-between" gap="xs"><Text size="sm">Your readings are carried over. Check them on the new sheet before you submit.</Text><Button size="xs" loading={busy} onClick={useNewSheet}>Use the new sheet</Button></Group>
+      </Alert>}
       {tpl.instructions && editable && <Alert variant="light" mb="sm">{tpl.instructions}</Alert>}
       {t.sets?.length > 1 && (
         <Group gap={6} mb="sm" className="no-print" role="group" aria-label="Sets on this sample">
@@ -214,6 +253,7 @@ export function TestSheetPage() {
                               ? <td key={c.key} style={c.text ? { minWidth: 120 } : undefined}>{c.options
                                   ? <select value={row[c.key] === null || row[c.key] === undefined ? '' : String(row[c.key])} disabled={!editable} onChange={(e) => setCell(g.key, i, c.key, e.currentTarget.value, true)}><option value="" />{c.options.map((o) => <option key={o} value={o}>{o}</option>)}</select>
                                   : <input inputMode={c.text || c.key === 'id' ? 'text' : 'decimal'} className={!c.text && parseNumberInput(row[c.key]) === undefined ? 'bad' : undefined} title={!c.text && parseNumberInput(row[c.key]) === undefined ? 'Not a number' : undefined}
+                                      placeholder={c.defaultFrom ? formatValue(result.scalars[c.defaultFrom] as never) : undefined}
                                       value={row[c.key] === null || row[c.key] === undefined ? '' : String(row[c.key])} disabled={!editable} onChange={(e) => setCell(g.key, i, c.key, e.currentTarget.value, c.text)} />}</td>
                               : <td key={c.key} className={c.formula ? 'calc' : 'fixed'}>{formatValue(result.grids[g.key]?.[i]?.[c.key] as never, c.decimals)}</td>)}
                           </tr>
@@ -234,6 +274,10 @@ export function TestSheetPage() {
                 </section>
                 {inputIssues.length > 0 && <Alert color="red" icon={<IconAlertTriangle size={16} />} py={6} title="Fix these entries before saving">{inputIssues.slice(0, 6).map((m, i) => <div key={i}>{m}</div>)}</Alert>}
                 {result.checks.map((c, i) => <Alert key={i} color={c.level === 'error' ? 'red' : 'orange'} icon={<IconAlertTriangle size={16} />} py={6}>{c.message}</Alert>)}
+                {cubeSets && <Alert color="orange" icon={<IconAlertTriangle size={16} />} py={6} title={`${cubeSets.length} sets in one sheet`}>
+                  <Text size="sm">IS 516 reports the average of 3 cubes. As it is, all {cubeSets.flat().length} cubes get one average.</Text>
+                  {editable && <Button className="no-print" size="xs" mt={6} loading={busy} disabled={inputIssues.length > 0} onClick={splitSets}>Split into sets of 3</Button>}
+                </Alert>}
                 {setHints(tpl, result).map((m, i) => <Alert key={`set${i}`} color="orange" icon={<IconAlertTriangle size={16} />} py={6} title="More than one set in this sheet?">{m} Use <b>⋯ → Add another set of this test</b> and move those readings there; each set then gets its own lines on the report.</Alert>)}
                 {allCharts(tpl).map((ch, i) => {
                   const series = chartSeries(tpl, result, ch);
@@ -340,17 +384,12 @@ function ReasonModal({ opened, title, onClose, onSubmit }: { opened: boolean; ti
 }
 
 /**
- * Several sets typed into one sheet: one sheet is one set (3 cubes of one grade and age; bars of one diameter and
- * brand), so the report would average them together.
+ * Several diameters or brands of steel typed into one sheet: one sheet is one set, so the report would average them together.
  */
 function setHints(tpl: ObservationTemplate, result: { grids: Record<string, Record<string, unknown>[]> }): string[] {
   const out: string[] = [];
   const rows = (k: string) => (result.grids[k] ?? []) as Record<string, unknown>[];
   const n = (v: unknown) => (v === '' || v === null || v === undefined ? NaN : Number(v));
-  if (/^CUBE/i.test(tpl.code)) {
-    const c = rows('cubes').filter((r) => Number.isFinite(n(r.load)) || Number.isFinite(n(r.fc)));
-    if (c.length > 3) out.push(`This sheet has ${c.length} cubes. IS 516 tests a set of 3 cubes and reports their average – all ${c.length} would be averaged as one set.`);
-  }
   if (/^STEEL/i.test(tpl.code)) {
     const far = rows('b').map((r, i) => ({ i: i + 1, id: String(r.id ?? ''), dev: n(r.dev) })).filter((r) => Number.isFinite(r.dev) && Math.abs(r.dev) > 15);
     if (far.length) out.push(`${far.map((r) => `Bar ${r.i}${r.id ? ` (${r.id})` : ''}`).join(', ')} ${far.length > 1 ? 'are' : 'is'} more than 15 % off the nominal mass for this diameter – ${far.length > 1 ? 'they look' : 'it looks'} like a different diameter. One sheet is one diameter and brand.`);

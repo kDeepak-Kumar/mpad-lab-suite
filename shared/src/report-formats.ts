@@ -610,11 +610,14 @@ const fieldDensity: Builder = (tests, d) => {
   for (const t of tests) for (const r of t.grids.t?.rows.filter((x) => x.dd) ?? []) locs.push({ label: r.loc || '', sample: t.sampleLabel, r, t });
   const t0 = tests[0];
   const cc = t0?.code === 'SOIL-FDD-CC';
+  // each location has its own cutter; sheets from before that have one cutter for all
+  const cutter = (k: 'mc' | 'v') => (x: (typeof locs)[number]) => x.r[k] || x.t.consts[k] || '';
   const items: [string, (x: (typeof locs)[number]) => string][] = cc
     ? [
       ['Wt of soil + Core Cutter in (gm)', (x) => x.r.m],
-      ['Empty Wt. of Core Cutter in (gm)', (x) => x.t.consts.mc],
-      ['Weight of soil in (gm)', (x) => { const a = Number(x.r.m), b = Number(x.t.consts.mc); return Number.isFinite(a) && Number.isFinite(b) && x.r.m && x.t.consts.mc ? (a - b).toFixed(1) : ''; }],
+      ['Empty Wt. of Core Cutter in (gm)', cutter('mc')],
+      ['Volume of Core Cutter (cc)', cutter('v')],
+      ['Weight of soil in (gm)', (x) => { const mc = cutter('mc')(x), a = Number(x.r.m), b = Number(mc); return Number.isFinite(a) && Number.isFinite(b) && x.r.m && mc ? (a - b).toFixed(1) : ''; }],
       ['Bulk Density γ gr/cc', (x) => x.r.bd],
     ]
     : [

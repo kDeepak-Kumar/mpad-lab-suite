@@ -96,10 +96,16 @@ export async function syncTemplatePack(k: Knex = db) {
   for (const c of companies) {
     const have = new Set((await k('obs_templates').where({ company_id: c.id }).select('code', 'version')).map((r) => `${r.code}@${r.version}`));
     let added = 0;
+    const newer = new Set<string>();
     for (const tpl of CIVIL_LAB_TEMPLATES) {
       if (have.has(`${tpl.code}@${tpl.version}`)) continue;
       await insert(k, 'obs_templates', { company_id: c.id, code: tpl.code, version: tpl.version, definition: toJson(tpl), active: true, created_at: now() });
-      added++;
+      added++; newer.add(tpl.code);
+    }
+    // tests nobody has started yet open with the new sheet; sheets with readings keep theirs until the tester switches
+    for (const code of have.size ? newer : []) {
+      const top = Number((await k('obs_templates').where({ company_id: c.id, code }).max({ v: 'version' }).first())?.v ?? 0);
+      await k('tests').where({ company_id: c.id, template_code: code, status: 'pending' }).whereNull('observation').andWhere('template_version', '<', top).update({ template_version: top });
     }
     const cat = await k('catalog').where({ company_id: c.id }).select('code', 'obs_template_code');
     const codes = new Set(cat.map((r) => r.code));

@@ -23,7 +23,7 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
   const { data: wos } = useApi<any[]>('/workorders');
   const [v, setV] = useState<any>({ received_date: localToday(), condition: 'Satisfactory', source: 'Sample supplied by the customer', material: 'Soil', accreditation: preset?.accreditation ?? 'NABL', ...preset });
   const [tests, setTests] = useState<string[]>([]);
-  /** sets per test (two sets of cubes, three diameters of steel…): each set is its own test with its own sheet */
+  /** sets per steel test (three diameters…): each set is its own test with its own sheet */
   const [sets, setSets] = useState<Record<string, number>>({});
   /** cube tests: a line per grade / casting date with its number of sets */
   const [cubes, setCubes] = useState<CubeLine[]>([newCubeLine()]);
@@ -38,6 +38,8 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
   const chosen = testable.filter((c) => tests.includes(String(c.id)));
   const [split, setSplit] = useState<string>('one');
   const cubeCat = chosen.find((c) => c.obs_template_code === CUBE_CODE);
+  /** the other tests register as one set; only steel comes in several diameters or brands at once */
+  const bySet = chosen.filter((c) => /^STEEL-/.test(c.obs_template_code));
   const nSets = cubes.reduce((a, l) => a + l.sets, 0);
   const outOfScope = v.accreditation === 'NABL' ? chosen.filter((c) => !c.nabl) : [];
   const missing = missingRequired(fields as never, v);
@@ -49,7 +51,7 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
       let r: any;
       try { r = await api<any>(`/samples${force ? '?force=1' : ''}`, { quiet: true, body: {
         ...rest, ...(cubeCat && nSets > 1 ? { report_split: split } : {}), client_id: Number(v.client_id), site_id: v.site_id ? Number(v.site_id) : null, work_order_id: v.work_order_id ? Number(v.work_order_id) : null,
-        tests: tests.flatMap((id): object[] => String(cubeCat?.id) === id ? cubeTests(Number(id), cubes).map((t) => ({ ...t, assigned_to: tech ? Number(tech) : null })) : Array.from({ length: Math.max(1, Math.min(20, sets[id] ?? 1)) }, () => ({ catalog_id: Number(id), assigned_to: tech ? Number(tech) : null }))),
+        tests: tests.flatMap((id): object[] => String(cubeCat?.id) === id ? cubeTests(Number(id), cubes).map((t) => ({ ...t, assigned_to: tech ? Number(tech) : null })) : Array.from({ length: bySet.some((c) => String(c.id) === id) ? Math.max(1, Math.min(20, sets[id] ?? 1)) : 1 }, () => ({ catalog_id: Number(id), assigned_to: tech ? Number(tech) : null }))),
       } }); } catch (e: any) {
         // a likely duplicate: ask, then register anyway if confirmed
         if (e?.status === 409 && window.confirm(`${e.message}. Register it anyway?`)) { setBusy(false); return save(another, true); }
@@ -100,13 +102,13 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
           })()}
           {cubeCat && <CubeSets lines={cubes} onChange={setCubes} received={v.received_date} />}
           {cubeCat && nSets > 1 && <Select label="How does the customer want the reports?" description="Can still be changed when the report is prepared" allowDeselect={false} data={REPORT_SPLITS} value={split} onChange={(x) => setSplit(x ?? 'one')} />}
-          {chosen.some((c) => c !== cubeCat) && (
+          {bySet.length > 0 && (
             <Stack gap={4} style={{ gridColumn: '1 / -1' }}>
-              <Text size="xs" c="dimmed">Sets – enter 2 or more when the sample has several sets of the same test (e.g. bars of three diameters). Each set gets its own observation sheet and its own lines on the report.</Text>
-              {chosen.filter((c) => c !== cubeCat).map((c) => (
+              <Text size="xs" c="dimmed">Steel bars of several diameters or brands: enter how many. Each gets its own observation sheet and its own lines on the report.</Text>
+              {bySet.map((c) => (
                 <Group key={c.id} gap="xs" wrap="nowrap">
                   <Text size="sm" style={{ flex: 1 }} truncate>{c.report_name || c.billing_name}</Text>
-                  <NumberInput aria-label={`Sets of ${c.report_name || c.billing_name}`} w={90} size="xs" min={1} max={20} value={sets[String(c.id)] ?? 1} onChange={(x) => setSets({ ...sets, [String(c.id)]: Math.max(1, Math.min(20, Number(x) || 1)) })} suffix=" set(s)" />
+                  <NumberInput aria-label={`Sets of ${c.report_name || c.billing_name}`} w={90} size="xs" min={1} max={20} value={sets[String(c.id)] ?? 1} onChange={(x) => setSets({ ...sets, [String(c.id)]: Math.max(1, Math.min(20, Number(x) || 1)) })} suffix={(sets[String(c.id)] ?? 1) > 1 ? ' sets' : ' set'} />
                 </Group>
               ))}
             </Stack>

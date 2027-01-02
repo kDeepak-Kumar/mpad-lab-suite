@@ -114,6 +114,77 @@ export const GRADATION_SOIL_V2: ObservationTemplate = {
   },
 };
 
+/**
+ * Sieve analysis as the laboratory does it (IS 2720 Part 4): the whole sample is dry-sieved down to 4.75 mm, then a
+ * weighed part of what passed 4.75 mm (500 g) is washed on 75 µm, dried and sieved. The second part is a percentage of
+ * the washed mass, brought back to the whole sample through the passing at 4.75 mm.
+ */
+export const GRADATION_SOIL_V3: ObservationTemplate = {
+  ...GRADATION_SOIL_V2, version: 3,
+  headerFields: [
+    { key: 'total', label: 'Total oven-dry mass of sample', type: 'number', unit: 'g', required: true, help: 'Whole sample, before any sieving' },
+    { key: 'sub', label: 'Mass taken for washing', type: 'number', unit: 'g', default: 500, help: 'From the soil passing 4.75 mm, dry, before washing' },
+  ],
+  grids: [
+    {
+      key: 'cg', label: '1. Whole sample – dry sieving, 100 mm to 4.75 mm',
+      fixedRows: [['100 mm', 100], ['75 mm', 75], ['19 mm', 19], ['4.75 mm', 4.75]].map(([s, z]) => ({ sieve: s, size: z })),
+      columns: [
+        { key: 'sieve', label: 'IS sieve' },
+        { key: 'ret', label: 'Mass retained', unit: 'g', input: true },
+        { key: 'cum', label: 'Cumulative retained', unit: 'g', formula: 'IF(ret="","",SUMTO(cg.ret,ROW()))', decimals: 1 },
+        { key: 'pass', label: 'Passing (of whole sample)', unit: '%', formula: 'IF(OR(cum="",total=""),"",100-cum/total*100)', decimals: 1 },
+      ],
+    },
+    {
+      key: 'fg', label: '2. Washed part – wet sieving on 75 µm, 2.00 mm to 75 µm',
+      fixedRows: [['2.00 mm', 2], ['425 µm', 0.425], ['75 µm', 0.075]].map(([s, z]) => ({ sieve: s, size: z })),
+      columns: [
+        { key: 'sieve', label: 'IS sieve' },
+        { key: 'ret', label: 'Mass retained', unit: 'g', input: true },
+        { key: 'cum', label: 'Cumulative retained', unit: 'g', formula: 'IF(ret="","",SUMTO(fg.ret,ROW()))', decimals: 1 },
+        { key: 'part', label: 'Passing (of washed part)', unit: '%', formula: 'IF(OR(cum="",sub=""),"",100-cum/sub*100)', decimals: 1 },
+        { key: 'pass', label: 'Passing (of whole sample)', unit: '%', formula: 'IF(OR(part="",INDEX(cg.pass,4)=""),"",part*INDEX(cg.pass,4)/100)', decimals: 1 },
+      ],
+    },
+    {
+      key: 'sv', label: '3. Combined gradation (calculated)',
+      fixedRows: [['100 mm', 100], ['75 mm', 75], ['19 mm', 19], ['4.75 mm', 4.75], ['2.00 mm', 2], ['425 µm', 0.425], ['75 µm', 0.075]].map(([s, z]) => ({ sieve: s, size: z })),
+      columns: [
+        { key: 'sieve', label: 'IS sieve' },
+        { key: 'size', label: 'Size', unit: 'mm' },
+        { key: 'pass', label: 'Passing', unit: '%', formula: 'IF(ROW()<=4,INDEX(cg.pass,ROW()),INDEX(fg.pass,ROW()-4))', decimals: 1 },
+        { key: 'cumr', label: 'Cumulative retained', unit: '%', formula: 'IF(pass="","",100-pass)', decimals: 1 },
+        { key: 'logd', label: 'log d', formula: 'LOG10(size)', decimals: 3 },
+      ],
+    },
+  ],
+  checks: [
+    { when: 'AND(total<>"",SUM(cg.ret)>total*1.001)', level: 'error', message: 'Part 1: the retained masses add up to more than the total mass of the sample.' },
+    { when: 'AND(sub<>"",SUM(fg.ret)>sub*1.001)', level: 'error', message: 'Part 2: the retained masses add up to more than the mass taken for washing.' },
+    { when: 'AND(total<>"",sub<>"",COUNT(cg.ret)=4,SUM(cg.ret)<=total*1.001,sub>(total-SUM(cg.ret))*1.01)', level: 'error', message: 'The mass taken for washing is more than the soil passing 4.75 mm. Check the total mass of the sample, or enter the mass that was really washed.' },
+  ],
+  reportTables: [{ title: 'Sieve analysis of soil', grid: 'sv', skipBlank: 'pass', columns: [{ key: 'sieve', label: 'IS sieve' }, { key: 'cumr', label: 'Cumulative retained (%)', decimals: 1 }, { key: 'pass', label: 'Passing (%)', decimals: 1 }] }],
+  procedure: [
+    'Oven-dry the sample and weigh it (total mass). Dry-sieve it through 100, 75, 19 and 4.75 mm and weigh what each sieve retains (part 1).',
+    'From the soil passing 4.75 mm take a representative dry part, normally 500 g, and weigh it (mass taken for washing). If less than 500 g passes, take all of it and enter its mass.',
+    'Soak it in water (with sodium hexametaphosphate if clayey) and wash it on the 75 µm sieve until the water runs clear.',
+    'Oven-dry what stays on 75 µm, sieve it through 2.00 mm, 425 µm and 75 µm and weigh each fraction (part 2). The washed-out fines need not be weighed.',
+    'Passing of the washed part = 100 − cumulative retained ÷ mass taken for washing × 100. Multiply by the passing at 4.75 mm to get the passing of the whole sample.',
+    'Gravel = 100 − passing 4.75 mm; sand = passing 4.75 mm − passing 75 µm; silt & clay = passing 75 µm.',
+  ],
+  sampleCalc: [
+    'Part 1: {cg.cum#4:1} g of {total:0} g stays on 4.75 mm and above, so passing 4.75 mm = {p475:1} %.',
+    'Part 2: {sub:0} g washed; {fg.cum#3:1} g stays on 75 µm and above, so {fg.part#3:1} % of the washed part passes 75 µm.',
+    'Passing 75 µm of the whole sample = {fg.part#3:2} × {p475:1} ÷ 100 = {fg.pass#3:1} %.',
+    'Gravel {gravel:1} %, sand {sand:1} %, silt & clay {fines:1} %. Group: {group}.',
+  ],
+  example: {
+    input: { header: { total: 1000, sub: 500 }, grids: { cg: [{ ret: 0 }, { ret: 0 }, { ret: 0 }, { ret: 240 }], fg: [{ ret: 62.6 }, { ret: 186.9 }, { ret: 78.8 }] } },
+    expect: { p475: 76, p2: 66.485, p425: 38.076, fines: 26.098, gravel: 24, sand: 49.902, 'fg.part#3': 34.34, group: 'SM / SC (confirm with Atterberg limits)' },
+  },
+};
+
 export const ATTERBERG_V2: ObservationTemplate = {
   code: 'ATTERBERG', version: 2, material: 'Soil', category: 'Soil',
   name: 'Liquid limit and plastic limit of soil',
@@ -415,6 +486,23 @@ export const CORE_CUTTER: ObservationTemplate = {
   example: { input: { header: { mdd: 1.85 }, constants: { v: 1000, mc: 1050 }, grids: { t: [{ loc: 'Ch 0+100', m: 3020, c1: 20, c2: 127, c3: 115 }] } }, expect: { 't.bd#1': 1.97, 't.dd#1': 1.749, 't.dc#1': 94.5 } },
 };
 
+/** Every location may be taken with its own cutter: volume and mass are entered per location. */
+export const CORE_CUTTER_V2: ObservationTemplate = {
+  ...CORE_CUTTER, version: 2,
+  constants: CORE_CUTTER.constants.map((c) => ({ ...c, note: 'Used for locations where the cell below is blank' })),
+  grids: CORE_CUTTER.grids.map((g) => ({ ...g, columns: g.columns.flatMap((c) => (c.key === 'm' ? [
+    { key: 'v', label: 'Volume of core cutter', unit: 'cm³', input: true, defaultFrom: 'v' },
+    { key: 'mc', label: 'Mass of core cutter', unit: 'g', input: true, defaultFrom: 'mc' }, c] : [c])) })),
+  checks: [
+    { when: 'COUNT(t.m)>COUNT(t.bd)', level: 'error', message: 'Enter the volume and mass of the core cutter for every location, or select a calibrated core cutter.' },
+    { when: 'OR(COUNTIF(t.v,"<=0")>0,COUNTIF(t.bd,"<=0")>0)', level: 'error', message: 'Check the core cutter: its volume must be above 0 and cutter + soil must weigh more than the empty cutter.' },
+    ...CORE_CUTTER.checks.filter((c) => c.level === 'warning'),
+  ],
+  procedure: ['Note the volume and mass of the core cutter used at each location.', ...CORE_CUTTER.procedure!],
+  sampleCalc: ['Bulk density = ({t.m#1:0} − {t.mc#1:0}) ÷ {t.v#1:0} = {t.bd#1:3} g/cc; w = {t.w#1:2} % → dry density = {t.dd#1:3} g/cc.', 'Compaction = {t.dd#1:3} ÷ {mdd:2} × 100 = {t.dc#1:1} %.'],
+  example: { input: { header: { mdd: 1.85 }, grids: { t: [{ loc: 'Ch 0+100', v: 1000, mc: 1050, m: 3020, c1: 20, c2: 127, c3: 115 }, { loc: 'Ch 0+200', v: 1020, mc: 1062, m: 3071, c1: 20, c2: 127, c3: 115 }] } }, expect: { 't.bd#1': 1.97, 't.dd#1': 1.749, 't.dc#1': 94.5, 't.bd#2': 1.97 } },
+};
+
 export const SAND_REPLACEMENT: ObservationTemplate = {
   code: 'SOIL-FDD-SR', version: 1, material: 'Soil', category: 'Soil',
   name: 'Field dry density by sand replacement',
@@ -450,4 +538,4 @@ export const SAND_REPLACEMENT: ObservationTemplate = {
   example: { input: { header: { mdd: 1.85 }, constants: { cone: 450, gs: 1.45 }, grids: { t: [{ loc: 'Ch 0+200', ww: 3700, w1: 12000, w4: 8850, c1: 20, c2: 120, c3: 108 }] } }, expect: { 't.sand#1': 2700, 't.bd#1': 1.987, 't.dd#1': 1.749 } },
 };
 
-export const SOIL_TEMPLATES: ObservationTemplate[] = [SOIL_MC, SOIL_SG, GRADATION_SOIL_V2, ATTERBERG_V2, SHRINKAGE, PROCTOR_V2, CBR_LAB_V2, FSI_V2, UCS, DIRECT_SHEAR, CORE_CUTTER, SAND_REPLACEMENT];
+export const SOIL_TEMPLATES: ObservationTemplate[] = [SOIL_MC, SOIL_SG, GRADATION_SOIL_V2, GRADATION_SOIL_V3, ATTERBERG_V2, SHRINKAGE, PROCTOR_V2, CBR_LAB_V2, FSI_V2, UCS, DIRECT_SHEAR, CORE_CUTTER, CORE_CUTTER_V2, SAND_REPLACEMENT];

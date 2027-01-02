@@ -75,9 +75,9 @@ const Section = ({ title, help, children }: { title: string; help?: string; chil
 // ------------------------------------------------------------------ grid columns view model
 
 type ColKind = 'Number input' | 'Text input' | 'Drop-down' | 'Formula' | 'Fixed value';
-type ColView = { key: string; label: string; unit?: string; kind: ColKind; formula?: string; options?: string[]; decimals?: number; hidden?: boolean; width?: number };
+type ColView = { key: string; label: string; unit?: string; kind: ColKind; formula?: string; options?: string[]; decimals?: number; hidden?: boolean; width?: number; defaultFrom?: string };
 const toView = (c: GridColumn): ColView => ({
-  key: c.key, label: c.label, unit: c.unit, decimals: c.decimals, hidden: c.hidden, width: c.width, options: c.options, formula: c.formula,
+  key: c.key, label: c.label, unit: c.unit, decimals: c.decimals, hidden: c.hidden, width: c.width, options: c.options, formula: c.formula, defaultFrom: c.defaultFrom,
   kind: c.formula ? 'Formula' : c.input ? (c.options ? 'Drop-down' : c.text ? 'Text input' : 'Number input') : 'Fixed value',
 });
 const fromView = (v: ColView): GridColumn => {
@@ -87,7 +87,7 @@ const fromView = (v: ColView): GridColumn => {
   if (v.hidden) c.hidden = true;
   if (v.width) c.width = v.width;
   if (v.kind === 'Formula') c.formula = v.formula ?? '';
-  else if (v.kind !== 'Fixed value') { c.input = true; if (v.kind === 'Text input') c.text = true; if (v.kind === 'Drop-down') c.options = v.options ?? []; }
+  else if (v.kind !== 'Fixed value') { c.input = true; if (v.kind === 'Text input') c.text = true; if (v.kind === 'Drop-down') c.options = v.options ?? []; if (v.defaultFrom) c.defaultFrom = v.defaultFrom; }
   return c;
 };
 
