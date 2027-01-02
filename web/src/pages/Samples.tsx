@@ -6,7 +6,7 @@ import { IconArchive, IconCheck, IconDots, IconFileAnalytics, IconPencil, IconPl
 import { JOB_STATUS } from './Outsourcing';
 import { api, dmy, fail, listTotal, ok, useApi, localToday } from '../api';
 import { CUBE_CODE, CubeSets, cubeLinesMissing, cubeTests, newCubeLine, type CubeLine } from '../components/CubeSets';
-import { materialMatches } from '@suite/shared';
+import { REPORT_SPLITS, materialMatches } from '@suite/shared';
 import { useCan, useFields, useMe, isAdmin } from '../ctx';
 import { PageHeader, Pill, SkeletonRows, StatusBadge, TypeBadge } from '../components/ui';
 import { ListView, useCustomCols, type Col } from '../components/ListView';
@@ -36,7 +36,9 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
   }, [catalog]);
   const testable = (catalog ?? []).filter((c) => c.active && c.obs_template_code);
   const chosen = testable.filter((c) => tests.includes(String(c.id)));
+  const [split, setSplit] = useState<string>('one');
   const cubeCat = chosen.find((c) => c.obs_template_code === CUBE_CODE);
+  const nSets = cubes.reduce((a, l) => a + l.sets, 0);
   const outOfScope = v.accreditation === 'NABL' ? chosen.filter((c) => !c.nabl) : [];
   const missing = missingRequired(fields as never, v);
   const [savedAny, setSavedAny] = useState(false);
@@ -46,7 +48,7 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
       const { quoteCatalogIds, ...rest } = v;
       let r: any;
       try { r = await api<any>(`/samples${force ? '?force=1' : ''}`, { quiet: true, body: {
-        ...rest, client_id: Number(v.client_id), site_id: v.site_id ? Number(v.site_id) : null, work_order_id: v.work_order_id ? Number(v.work_order_id) : null,
+        ...rest, ...(cubeCat && nSets > 1 ? { report_split: split } : {}), client_id: Number(v.client_id), site_id: v.site_id ? Number(v.site_id) : null, work_order_id: v.work_order_id ? Number(v.work_order_id) : null,
         tests: tests.flatMap((id): object[] => String(cubeCat?.id) === id ? cubeTests(Number(id), cubes).map((t) => ({ ...t, assigned_to: tech ? Number(tech) : null })) : Array.from({ length: Math.max(1, Math.min(20, sets[id] ?? 1)) }, () => ({ catalog_id: Number(id), assigned_to: tech ? Number(tech) : null }))),
       } }); } catch (e: any) {
         // a likely duplicate: ask, then register anyway if confirmed
@@ -57,7 +59,7 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
       ok(`Sample ${r.code} registered${r.ulr ? ` · ULR ${r.ulr}` : ''}`);
       if (!another) { onClose(true); return; }
       // next sample from the same delivery: keep the client, site, work order, report type and receipt details
-      setSavedAny(true); setTests([]); setSets({}); setCubes([newCubeLine()]); setV({ ...v, description: '', sample_label: '', quantity: '', extra: {} });
+      setSavedAny(true); setTests([]); setSets({}); setCubes([newCubeLine()]); setSplit('one'); setV({ ...v, description: '', sample_label: '', quantity: '', extra: {} });
     } finally { setBusy(false); }
   };
   const S_SAMPLE = ['material', 'description', 'specification', 'sample_label', 'quantity', 'packing', 'condition'];
@@ -97,6 +99,7 @@ export function NewSampleModal({ preset, onClose }: { preset?: { work_order_id?:
             );
           })()}
           {cubeCat && <CubeSets lines={cubes} onChange={setCubes} received={v.received_date} />}
+          {cubeCat && nSets > 1 && <Select label="How does the customer want the reports?" description="Can still be changed when the report is prepared" allowDeselect={false} data={REPORT_SPLITS} value={split} onChange={(x) => setSplit(x ?? 'one')} />}
           {chosen.some((c) => c !== cubeCat) && (
             <Stack gap={4} style={{ gridColumn: '1 / -1' }}>
               <Text size="xs" c="dimmed">Sets – enter 2 or more when the sample has several sets of the same test (e.g. bars of three diameters). Each set gets its own observation sheet and its own lines on the report.</Text>
@@ -158,7 +161,7 @@ export function SamplesPage() {
   ];
   const close = () => { setEdit(null); setSp({}); };
   const ready = sample?.tests?.some((t: any) => t.status === 'accepted');
-  const saveEdit = async () => { const { accreditation, material, received_date, received_time, quantity, packing, condition, source, customer_ref, customer_ref_date, test_location, sample_label, specification, description, custom: cu, extra } = edit; await api(`/samples/${sample.id}`, { method: 'PUT', body: { accreditation, material, received_date, received_time, quantity, packing, condition, source, customer_ref, customer_ref_date, test_location, sample_label, specification, description, custom: cu, extra } }); ok('Sample updated'); setEdit(null); reloadSample(); reload(); };
+  const saveEdit = async () => { const { accreditation, material, received_date, received_time, quantity, packing, condition, source, customer_ref, customer_ref_date, test_location, sample_label, specification, description, custom: cu, extra, report_split } = edit; await api(`/samples/${sample.id}`, { method: 'PUT', body: { accreditation, material, received_date, received_time, quantity, packing, condition, source, customer_ref, customer_ref_date, test_location, sample_label, specification, description, custom: cu, extra, ...(report_split ? { report_split } : {}) } }); ok('Sample updated'); setEdit(null); reloadSample(); reload(); };
   const panel = !openId ? undefined : !sample || String(sample.id) !== openId ? <QuickView title={<div className="skel" style={{ height: 22, width: 160 }} />} onClose={close}><SkeletonRows rows={5} /></QuickView> : (
     <QuickView onClose={close} badges={<><StatusBadge status={sample.status} /><TypeBadge value={sample.accreditation} /></>} title={<span className="tnum">{sample.code}</span>}
       subtitle={[sample.material, sample.description].filter(Boolean).join(' · ')}
@@ -180,11 +183,12 @@ export function SamplesPage() {
       </>}>
       {edit ? <>
         <RecordForm object="sample" value={edit} onChange={setEdit} cols={2} />
+        {sample.tests.length > 1 && sample.tests.some((t: any) => t.template_code === CUBE_CODE) && <Select label="How does the customer want the reports?" allowDeselect={false} data={REPORT_SPLITS} value={edit.report_split ?? 'one'} onChange={(x) => setEdit({ ...edit, report_split: x })} />}
         <ExtraValuesInput fields={sample.extraFields} value={edit.extra ?? {}} onChange={(x) => setEdit({ ...edit, extra: x })} />
       </> : <>
         <Facts items={[['Client', sample.client?.id ? <a className="lnk" onClick={() => nav(`/clients/${sample.client.id}`)}>{sample.client.name}</a> : sample.client?.name], ['Site', sample.site?.name ?? sample.site_name], ['ULR', sample.ulr && <span className="tnum">{sample.ulr}</span>],
           ['Received', [dmy(sample.received_date), sample.received_time].filter(Boolean).join(', ')], ['Quantity', sample.quantity], ['Packing', sample.packing], ['Condition', sample.condition], ['Source', sample.source],
-          ['Customer ref', [sample.customer_ref, sample.customer_ref_date && `dated ${dmy(sample.customer_ref_date)}`].filter(Boolean).join(', ')], ['Specification', sample.specification],
+          ['Customer ref', [sample.customer_ref, sample.customer_ref_date && `dated ${dmy(sample.customer_ref_date)}`].filter(Boolean).join(', ')], ['Specification', sample.specification], ['Reports', sample.tests.length > 1 && REPORT_SPLITS.find((x) => x.value === sample.report_split)?.label],
           ...(sample.extraFields ?? []).map((f: any) => [f.label, sample.extra?.[f.key]] as [string, any]),
           ['Retention', sample.disposed_at ? `Disposed ${dmy(sample.disposed_at)} – ${sample.disposal_method}${sample.disposal_note ? ` (${sample.disposal_note})` : ''}` : sample.dispose_after ? `${sample.retention_days} days · keep till ${dmy(sample.dispose_after)}` : null]]} />
         <div>

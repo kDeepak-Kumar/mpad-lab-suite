@@ -6,6 +6,7 @@ import { IconFileSearch, IconDownload, IconMail, IconPrinter, IconChevronDown, I
 import { applyOverrides, buildLayout, computeTotals, DEFAULT_TEMPLATES, refreshRoles, type DocOverrides, type DocTemplate, type LineInput, type ReportLayout, type Section } from '@suite/shared';
 import { api, ok, useApi, dmy, money } from '../api';
 import { useCan, useMe, isAdmin, useFields } from '../ctx';
+import { SplitReportModal } from '../components/ReportSplit';
 import { PageHeader, StatusBadge, TypeBadge, Loading, Path } from '../components/ui';
 import { RecordForm } from '../components/RecordForm';
 import { DocRenderer } from '../doc/DocRenderer';
@@ -94,6 +95,7 @@ function DocumentView({ id }: { id: number }) {
   const [emailOpen, setEmailOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
   const [waOpen, setWaOpen] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   useEffect(() => { if (doc?.id) trackRecent({ to: `/documents/${doc.id}`, label: doc.number ?? `Draft #${doc.id}`, sub: `${KIND_LABEL[doc.kind]} · ${doc.data?.client?.name ?? ''}`, kind: 'document' }); }, [doc?.id]);
   const [noteModal, setNoteModal] = useState<null | { title: string; action: (note: string) => Promise<void> }>(null);
@@ -165,6 +167,8 @@ function DocumentView({ id }: { id: number }) {
     if (['issued', 'partly_paid'].includes(doc.status) && can('recordPayments')) actions.push(<Button key="pay" onClick={() => nav(`/payments?new=1&client=${doc.client_id}&invoice=${doc.id}`)}>Record payment</Button>);
   }
   if (doc.kind === 'report') {
+    if (['draft', 'review', 'verified'].includes(doc.status) && !doc.issued_at && (doc.data.testIds ?? []).length > 1 && (can('prepareReports') || signer)) actions.push(
+      <Button key="split" variant="default" onClick={async () => { await save(true); setSplitOpen(true); }}>Split report</Button>);
     if (doc.status === 'draft' && can('prepareReports')) actions.push(
       <Button key="ref" variant="default" onClick={() => run(() => api(`/reports/${doc.id}/refresh`, { method: 'POST' }), 'Results refreshed from observation sheets')}>Refresh results</Button>,
       <Button key="sub" onClick={() => run(() => api(`/reports/${doc.id}/workflow`, { body: { action: 'submit' } }), 'Sent to the signatory for verification')}>Send for verification</Button>);
@@ -246,7 +250,7 @@ function DocumentView({ id }: { id: number }) {
           <AdminDelete object={doc.kind} id={doc.id} compact onDeleted={() => nav(({ quote: '/quotes', invoice: '/invoices', report: '/reports' } as Record<string, string>)[doc.kind] ?? '/')} />
         </div>
       </header>
-      <div className="ws-path no-print"><Path steps={PATHS[doc.kind]} current={doc.status === 'sent' && doc.kind === 'quote' ? 'sent' : doc.status} />{issued && <span className="ws-lock"><IconLock size={14} />This document is {doc.status === 'cancelled' ? 'cancelled' : 'issued and locked'}.{admin ? ' As System Admin you can unlock it to make changes (logged).' : doc.kind === 'report' ? ' Use Amend to issue a corrected revision.' : ''}</span>}</div>
+      <div className="ws-path no-print"><Path steps={PATHS[doc.kind]} current={doc.status === 'sent' && doc.kind === 'quote' ? 'sent' : doc.status} />{issued && <span className="ws-lock"><IconLock size={14} />This document is {doc.status === 'cancelled' ? 'cancelled' : 'issued and locked'}.{admin ? ' As System Admin you can unlock it to make changes (logged).' : doc.kind === 'report' ? (doc.data.testIds ?? []).length > 1 ? ' Use Amend to issue a corrected revision, or to split it into separate reports.' : ' Use Amend to issue a corrected revision.' : ''}</span>}</div>
       {doc.kind === 'report' && data.workflowNote && doc.status === 'draft' && <Alert color="orange" mb="sm" title="Sent back by the signatory">{data.workflowNote}</Alert>}
       <div className="ws-grid">
         <div className="ws-insp no-print">
@@ -292,6 +296,7 @@ function DocumentView({ id }: { id: number }) {
           </div>
         </div>
       </div>
+      {splitOpen && <SplitReportModal id={doc.id} edited={!!layout?.edited} checked={doc.status !== 'draft'} onClose={() => setSplitOpen(false)} onDone={() => { setSplitOpen(false); dirtyRef.current = false; nav('/reports'); }} />}
       {emailOpen && <EmailModal doc={doc} getRoot={() => printRef.current!} fileName={fileName} onClose={(sent) => { setEmailOpen(false); if (sent) reload(); }} />}
       {waOpen && <WhatsAppModal context={doc.kind} vars={docWaVars(doc, data)} clientId={doc.client_id} preferred={{ name: data.contact?.name, phone: data.contact?.phone }} link={{ kind: doc.kind, id: doc.id }}
         title={`Send ${KIND_LABEL[doc.kind].toLowerCase()} on WhatsApp`}

@@ -127,7 +127,7 @@ function QuickDrawer({ id, onClose }: { id: number; onClose: () => void }) {
         <div>
           <Text size="sm" fw={650} mb={6}>2 · Report</Text>
           {q.report ? (
-            <Group><Button leftSection={<IconCertificate size={16} />} onClick={() => nav(`/documents/${q.report.id}`)}>Open report – preview, sign & download</Button><StatusBadge status={q.report.status} />{q.report.number && <Text size="sm">{q.report.number}</Text>}</Group>
+            <Stack gap={6}>{q.reports.map((r: any) => <Group key={r.id}><Button leftSection={<IconCertificate size={16} />} onClick={() => nav(`/documents/${r.id}`)}>Open report – preview, sign & download</Button><StatusBadge status={r.status} />{r.number && <Text size="sm">{r.number}</Text>}</Group>)}</Stack>
           ) : (
             <>
               <Button leftSection={<IconFileAnalytics size={16} />} disabled={!ready || !can('prepareReports')} loading={busy} onClick={makeReport}>Create report</Button>

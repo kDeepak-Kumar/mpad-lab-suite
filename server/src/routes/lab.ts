@@ -58,6 +58,7 @@ function withExtra(d: Record<string, any>, extra?: Record<string, unknown> | nul
   for (const [k, v] of Object.entries(extra)) { if (!/^[a-z0-9_]{1,40}$/.test(k)) continue; if (v === null || v === '') delete next[k]; else next[k] = typeof v === 'string' ? v.trim() : v; }
   return { ...d, extra: next };
 }
+const withSplit = (d: Record<string, any>, split?: string | null) => (split === undefined ? d : { ...d, reportSplit: split ?? undefined });
 const sampleSchema = z.object({
   work_order_id: z.number().nullable().optional(), client_id: z.number(), site_id: z.number().nullable().optional(),
   accreditation: z.string().optional().nullable(), custom: z.record(z.any()).optional(),
@@ -66,6 +67,8 @@ const sampleSchema = z.object({
   customer_ref: z.string().optional().nullable(), specification: z.string().optional().nullable(), sample_label: z.string().optional().nullable(),
   received_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time received must be HH:MM').optional().nullable().or(z.literal('')),
   customer_ref_date: isoDate.optional().nullable().or(z.literal('')), packing: z.string().max(80).optional().nullable(), test_location: z.string().max(80).optional().nullable(),
+  /** How the customer wants the sets reported: together, a report per grade, or a report per set. */
+  report_split: z.enum(['one', 'grade', 'set']).optional().nullable(),
   retention_days: z.number().int().min(0).max(3650).nullable().optional(),
   /** Client-specific additional information (supplier, vehicle no., invoice no. …) – fields defined on the client. */
   extra: z.record(z.union([z.string().max(300), z.number(), z.null()])).optional(),
@@ -127,8 +130,8 @@ lab.post('/samples', allow('samples'), h(async (req) => {
     const ctx = { date: s.received_date, client: client.short_code || client.name.replace(/[^A-Za-z]/g, '').slice(0, 4), material: s.material };
     const { seq, number: code } = await nextNumber(trx, cid, 'sample', ctx);
     const ulr = null; // NABL: one ULR per test report, assigned when the report is signed and issued
-    const { tests, custom, extra, ...sample } = s;
-    const id = await insert(trx, 'samples', { ...sample, retention_days: keep, dispose_after: addDays(s.received_date, keep), accreditation, data: toJson(withExtra(mergeCustom(null, custom), extra)), seq, code, ulr, company_id: cid, status: 'registered', created_at: now() });
+    const { tests, custom, extra, report_split, ...sample } = s;
+    const id = await insert(trx, 'samples', { ...sample, retention_days: keep, dispose_after: addDays(s.received_date, keep), accreditation, data: toJson(withSplit(withExtra(mergeCustom(null, custom), extra), report_split)), seq, code, ulr, company_id: cid, status: 'registered', created_at: now() });
     const outsourced = new Map<number | null, number[]>();
     for (const t of tests) {
       const cat = cats.find((c) => c.id === t.catalog_id)!;
@@ -181,7 +184,7 @@ lab.get('/samples/:id', allow('sample.read'), h(async (req) => {
     .where('t.sample_id', s.id).orderBy('t.id').select('t.id', 't.status', 't.due_date', 't.report_id', 't.template_code', 't.observation', 'k.billing_name', 'k.report_name', 'k.method', 'u.name as assignee').then((rows) => rows.map(withSetLabel));
   const client = await db('clients').where({ id: s.client_id }).first('id', 'name', 'data');
   const r0 = row(s, ['data']) as Record<string, any>;
-  return { ...r0, custom: r0.data?.custom ?? {}, extra: r0.data?.extra ?? {}, extraFields: extraFieldDefs(client), client: client ? { id: client.id, name: client.name } : null, tests };
+  return { ...r0, custom: r0.data?.custom ?? {}, extra: r0.data?.extra ?? {}, report_split: r0.data?.reportSplit ?? null, extraFields: extraFieldDefs(client), client: client ? { id: client.id, name: client.name } : null, tests };
 }));
 /** Days a sample is retained after receipt: Settings → Defaults (per material, else general), else 30. */
 async function defaultRetention(cid: number, material: string) {
@@ -207,7 +210,7 @@ lab.put('/samples/:id', allow('samples'), h(async (req) => {
   const ex = await db('samples').where({ id, company_id: cid }).first();
   if (!ex) throw new HttpError(404, 'Sample not found');
   if (ex.status === 'reported' && !isAdmin(req.user)) throw new HttpError(409, 'This sample is already reported');
-  const { custom, extra, ...patch } = (await cleanWrite(cid, req.user.roleDef, 'sample', sampleSchema.omit({ tests: true }).partial().parse(req.body), { creating: false })) as Record<string, any>;
+  const { custom, extra, report_split, ...patch } = (await cleanWrite(cid, req.user.roleDef, 'sample', sampleSchema.omit({ tests: true }).partial().parse(req.body), { creating: false })) as Record<string, any>;
   if (patch.retention_days !== undefined || patch.received_date) {
     const keep = patch.retention_days ?? ex.retention_days ?? await defaultRetention(cid, ex.material);
     patch.retention_days = keep; patch.dispose_after = addDays(patch.received_date ?? ex.received_date, keep);
@@ -224,7 +227,7 @@ lab.put('/samples/:id', allow('samples'), h(async (req) => {
     const { seq, number } = await nextNumber(db, cid, 'sample', { date: merged.received_date, client: client.short_code || client.name.replace(/[^A-Za-z]/g, '').slice(0, 4), material: merged.material });
     patch.seq = seq; patch.code = number;
   }
-  await db('samples').where({ id }).update({ ...patch, data: toJson(withExtra(mergeCustom(ex.data, custom), extra)) });
+  await db('samples').where({ id }).update({ ...patch, data: toJson(withSplit(withExtra(mergeCustom(ex.data, custom), extra), report_split)) });
   await audit(db, req.user, 'sample', id, 'updated', patch);
   return { ok: true };
 }));
@@ -460,7 +463,10 @@ async function draftReport(req: { user: AuthUser }, testIds: number[]) {
 }
 lab.post('/reports', allow('reportPrepare'), h(async (req) => {
   const cid = req.user.company_id;
-  const { testIds, split } = z.object({ testIds: z.array(z.number()).min(1), split: z.enum(['none', 'each', 'sample']).default('none') }).parse(req.body);
+  const body = z.object({ testIds: z.array(z.number()).min(1), split: z.enum(['none', 'each', 'sample']).default('none'),
+    /** Exactly which tests go on which report (wins over `split`). */
+    groups: z.array(z.array(z.number()).min(1)).min(1).max(100).optional() }).parse(req.body);
+  const { split } = body, testIds = [...new Set(body.testIds)];
   const tests = await db('tests').whereIn('id', testIds).andWhere({ company_id: cid });
   if (tests.length !== new Set(testIds).size) throw new HttpError(404, 'Test not found');
   const reps = await db('documents').whereIn('id', tests.map((t) => t.report_id).filter(Boolean));
@@ -473,6 +479,13 @@ lab.post('/reports', allow('reportPrepare'), h(async (req) => {
   let groups: number[][] = [testIds];
   if (split === 'each') groups = testIds.filter((i) => fresh([i])).map((i) => [i, ...(testIds.filter((j) => !fresh([j]) && tests.find((x) => x.id === j)?.sample_id === tests.find((x) => x.id === i)?.sample_id))]);
   if (split === 'sample') groups = [...new Set(tests.map((t) => t.sample_id))].map((sid) => tests.filter((t) => t.sample_id === sid).map((t) => t.id));
+  if (body.groups) {
+    const all = body.groups.flat();
+    if (body.groups.some((g) => new Set(g).size !== g.length) || new Set(all).size !== testIds.length || all.some((i) => !testIds.includes(i))) throw new HttpError(400, 'Every chosen test must be on a report');
+    if (new Set(all.filter((i) => fresh([i]))).size !== all.filter((i) => fresh([i])).length) throw new HttpError(400, 'A new result can be on one report only');
+    if (!body.groups.every(fresh)) throw new HttpError(400, 'Every report needs at least one result that has not been issued yet');
+    groups = body.groups;
+  }
   groups = groups.filter((g) => g.length && fresh(g));
   if (!groups.length) throw new HttpError(400, 'Select at least one result that has not been issued yet');
   const ids: number[] = [];
@@ -486,13 +499,80 @@ lab.post('/reports/:id/refresh', allow('reportPrepare'), h(async (req) => {
   if (!['draft'].includes(d.status as string)) throw new HttpError(409, 'Only draft reports can be refreshed');
   const old = d.data as Record<string, unknown>;
   const data = await buildReportData(cid, old.testIds as number[]);
-  const keep = Object.fromEntries(Object.entries(old).filter(([k]) => ['client', 'remarks', 'notes', 'accreditation', 'unlocked', 'custom', 'specification', 'condition', 'source', 'customerRef', 'samples', 'hideCharts', 'options', 'sealPos', 'signatoryId'].includes(k) || (old.unlocked as any)?.[k]));
+  const keep = Object.fromEntries(Object.entries(old).filter(([k]) => ['client', 'remarks', 'notes', 'accreditation', 'unlocked', 'custom', 'specification', 'condition', 'source', 'customerRef', 'samples', 'hideCharts', 'options', 'sealPos', 'signatoryId', 'amendment', 'replaces'].includes(k) || (old.unlocked as any)?.[k]));
   const next: Record<string, unknown> = { ...data, ...keep };
   const prev = old.layout as { edited?: boolean } | undefined;
   // a layout edited by hand is kept (the user can rebuild it from the format); otherwise it follows the new results
   next.layout = prev?.edited ? prev : buildLayout({ data: next as never });
   await db('documents').where({ id }).update({ data: toJson(next), updated_at: now() });
   return { ok: true, layoutKept: Boolean(prev?.edited) };
+}));
+/**
+ * Split a report that is not signed yet, for a customer who asks for separate reports late. The draft keeps the first
+ * group; every other group becomes a new draft. All of them go back to draft, so each is verified again. A draft that
+ * amends an issued report can be split too: the first report replaces it (and keeps its ULR), the others get their own.
+ */
+lab.post('/reports/:id/split', h(async (req) => {
+  const cid = req.user.company_id, id = Number(req.params.id);
+  if (!can(req.user, 'reportPrepare') && !can(req.user, 'reportIssue')) throw new HttpError(403, 'Your role cannot split reports');
+  const { groups } = z.object({ groups: z.array(z.array(z.number().int()).min(1)).min(2, 'Choose at least two reports').max(50) }).parse(req.body);
+  const d = row(await db('documents').where({ id, company_id: cid, kind: 'report' }).first(), ['data', 'overrides']);
+  if (!d) throw new HttpError(404, 'Report not found');
+  if (!['draft', 'review', 'verified'].includes(d.status as string)) throw new HttpError(409, 'This report is already issued. Use Amend first, then split the new draft.');
+  if (d.issued_at) throw new HttpError(409, 'The customer already has this report under its number. Issue it again, use Amend, then split the new draft.');
+  const old = d.data as Record<string, any>;
+  const ids = ((old.testIds ?? []) as number[]).map(Number), all = groups.flat();
+  if (all.length !== ids.length || new Set(all).size !== all.length || all.some((i) => !ids.includes(i))) throw new HttpError(400, 'Put every set on exactly one report');
+  const replaces = (d.parent_id ?? old.replaces ?? null) as number | null;
+  const earlier = new Set((await db('tests as t').join('documents as o', 'o.id', 't.report_id').whereIn('t.id', ids).where('o.status', 'issued').modify((q) => { if (replaces) q.whereNot('o.id', replaces); }).select('t.id')).map((r: { id: number }) => r.id));
+  if (groups.some((g) => g.every((i) => earlier.has(i)))) throw new HttpError(400, 'Every report needs at least one result that has not been issued yet');
+  // typed on this report and true for every part of it; results, samples and dates are read again for each part
+  const KEEP = ['client', 'remarks', 'notes', 'accreditation', 'unlocked', 'custom', 'hideCharts', 'sealPos', 'signatoryId', 'amendment', 'quick', 'customerRef'];
+  const unlocked = (old.unlocked ?? {}) as Record<string, boolean>;
+  const parts: Record<string, unknown>[] = [];
+  for (const g of groups) {
+    const fresh = await buildReportData(cid, g) as Record<string, any>;
+    const sameSamples = JSON.stringify(fresh.sampleIds) === JSON.stringify(old.sampleIds);
+    const keep = Object.fromEntries(Object.entries(old).filter(([k]) => KEEP.includes(k) || unlocked[k] || (sameSamples && ['samples', 'specification', 'condition', 'source'].includes(k))));
+    const next: Record<string, unknown> = { ...fresh, ...keep, _rev: Number(old._rev ?? 0) + 1, _editor: req.user.id };
+    // a whole test put on a report is meant to be seen; single rows left off stay off
+    if (old.options) next.options = { ...old.options, excluded: ((old.options.excluded ?? []) as string[]).filter((x) => String(x).includes('.')) };
+    if (old.layout) next.layout = buildLayout({ data: next as never });
+    parts.push(next);
+  }
+  const out = await db.transaction(async (trx) => {
+    const changed = await trx('documents').where({ id, status: d.status }).update({ status: 'draft', data: toJson(parts[0]), updated_at: now() });
+    if (!changed) throw new HttpError(409, 'This report changed in the meantime. Reload it and try again.');
+    const made = [id];
+    for (const [i, data] of parts.slice(1).entries()) {
+      const nid = await insert(trx, 'documents', {
+        company_id: cid, kind: 'report', status: 'draft', client_id: d.client_id, site_id: d.site_id, work_order_id: d.work_order_id, date: d.date, accreditation: d.accreditation,
+        data: toJson(replaces ? { ...data, replaces } : data), overrides: toJson(d.overrides ?? {}), template_id: d.template_id, totals: toJson(null), created_by: req.user.id, created_at: now(), updated_at: now(),
+      });
+      // results of an issued report stay linked to it until the new report is signed
+      await trx('tests').whereIn('id', groups[i + 1]).andWhere({ report_id: id }).update({ report_id: nid });
+      await audit(trx, req.user, 'document', nid, 'report drafted', { tests: groups[i + 1], splitFrom: id });
+      made.push(nid);
+    }
+    await audit(trx, req.user, 'document', id, 'report split', { into: made, previousStatus: d.status });
+    return made;
+  });
+  return { ids: out };
+}));
+/** The sets on a report, to split it. */
+lab.get('/reports/:id/sets', h(async (req) => {
+  const cid = req.user.company_id;
+  if (!can(req.user, 'reportPrepare') && !can(req.user, 'reportIssue')) throw new HttpError(403, 'Your role cannot split reports');
+  const d = row(await db('documents').where({ id: Number(req.params.id), company_id: cid, kind: 'report' }).first(), ['data']);
+  if (!d) throw new HttpError(404, 'Report not found');
+  const old = d.data as Record<string, any>;
+  const replaces = d.parent_id ?? old.replaces ?? null;
+  const rows = await db('tests as t').join('samples as s', 's.id', 't.sample_id').leftJoin('catalog as k', 'k.id', 't.catalog_id').leftJoin('documents as o', 'o.id', 't.report_id')
+    .where('t.company_id', cid).whereIn('t.id', old.testIds ?? []).orderBy('t.id')
+    .select('t.id', 't.sample_id', 't.catalog_id', 't.template_code', 't.observation', 's.code as sample_code', 's.data as sample_data', 'k.report_name', 'k.billing_name', 'o.id as doc_id', 'o.status as doc_status', 'o.number as doc_number');
+  const choice = rows.map((r) => parseJson<Record<string, any>>(r.sample_data, {}).reportSplit).find(Boolean);
+  const tests = await reportSets(rows.map(({ sample_data, doc_id, doc_status, doc_number, ...r }) => ({ ...r, reported_in: doc_status === 'issued' && doc_id !== replaces ? doc_number : null })));
+  return { tests, choice };
 }));
 lab.post('/reports/:id/workflow', h(async (req) => {
   const cid = req.user.company_id, id = Number(req.params.id);
@@ -527,16 +607,24 @@ lab.get('/reports/pending-tests', h(async (req) => {
       .leftJoin('documents as d', 'd.id', 't.report_id')
       .where('t.company_id', cid).whereIn('t.sample_id', sids).whereIn('t.status', ['accepted', 'reported'])
       .andWhere((w) => w.whereNull('t.report_id').orWhereIn('d.status', ['cancelled', 'issued']))
-      .select('t.id', 't.sample_id', 's.code as sample_code', 's.client_id', 'c.name as client_name', 's.material', 's.accreditation', 'k.report_name', 'k.billing_name', 't.completed_at', 't.template_code', 't.observation',
+      .select('t.id', 't.sample_id', 't.catalog_id', 's.data as sample_data', 's.code as sample_code', 's.client_id', 'c.name as client_name', 's.material', 's.accreditation', 'k.report_name', 'k.billing_name', 't.completed_at', 't.template_code', 't.observation',
         db.raw("CASE WHEN d.status = 'issued' THEN d.number ELSE NULL END as reported_in"))
-      .orderBy('s.id').then((rows) => rows.map((r) => ({ ...withSetLabel(r), age: ageOf(r.observation) })));
+      .orderBy('s.id').orderBy('t.id').then((rows) => reportSets(rows.map(({ sample_data, ...r }) => ({ ...r, report_split: parseJson<Record<string, any>>(sample_data, {}).reportSplit ?? null }))));
   }
   return db('tests as t').join('samples as s', 's.id', 't.sample_id').leftJoin('clients as c', 'c.id', 's.client_id').leftJoin('catalog as k', 'k.id', 't.catalog_id')
     .leftJoin('documents as d', 'd.id', 't.report_id')
     .where('t.company_id', cid).andWhere('t.status', 'accepted').andWhere((w) => w.whereNull('t.report_id').orWhere('d.status', 'cancelled'))
     .andWhere((w) => w.whereNull('s.quick').orWhere('s.quick', false))
-    .select('t.id', 't.sample_id', 's.code as sample_code', 's.client_id', 'c.name as client_name', 's.material', 's.accreditation', 'k.report_name', 'k.billing_name', 't.completed_at', 't.template_code', 't.observation')
-    .orderBy('s.id').then((rows) => rows.map((r) => ({ ...withSetLabel(r), age: ageOf(r.observation) })));
+    .select('t.id', 't.sample_id', 't.catalog_id', 's.data as sample_data', 's.code as sample_code', 's.client_id', 'c.name as client_name', 's.material', 's.accreditation', 'k.report_name', 'k.billing_name', 't.completed_at', 't.template_code', 't.observation')
+    .orderBy('s.id').orderBy('t.id').then((rows) => reportSets(rows.map(({ sample_data, ...r }) => ({ ...r, report_split: parseJson<Record<string, any>>(sample_data, {}).reportSplit ?? null }))));
+}));
+/** Sets not ready for a report yet, on samples that have one waiting: shown on Prepare report so nobody thinks they were missed. */
+lab.get('/reports/waiting-tests', h(async (req) => {
+  const cid = req.user.company_id;
+  const ready = db('tests as a').leftJoin('documents as d', 'd.id', 'a.report_id').where('a.company_id', cid).andWhere('a.status', 'accepted').andWhere((w) => w.whereNull('a.report_id').orWhere('d.status', 'cancelled')).select('a.sample_id');
+  const rows = await db('tests as t').leftJoin('catalog as k', 'k.id', 't.catalog_id').where('t.company_id', cid).whereNotIn('t.status', ['accepted', 'reported']).whereIn('t.sample_id', ready)
+    .orderBy('t.id').select('t.id', 't.sample_id', 't.catalog_id', 't.template_code', 't.status', 't.due_date', 't.observation', 'k.report_name', 'k.billing_name');
+  return reportSets(rows);
 }));
 /** Accepted tests that are already on a report draft (so Prepare report can point to the draft instead of looking empty). */
 lab.get('/reports/on-drafts', h(async (req) => {
@@ -547,6 +635,17 @@ lab.get('/reports/on-drafts', h(async (req) => {
     .select('t.id', 's.code as sample_code', 'c.name as client_name', 'k.report_name', 'k.billing_name', 'd.id as report_id', 'd.status as report_status')
     .orderBy('d.id', 'desc').limit(200);
 }));
+/** Report rows with what tells their sets apart: label, grade, age, "set 2 of 3", number of cubes tested. */
+async function reportSets<T extends { id: number; sample_id: number; catalog_id: number; observation?: unknown }>(rows: T[]) {
+  const sids = [...new Set(rows.map((r) => r.sample_id))];
+  const all = sids.length ? await db('tests').whereIn('sample_id', sids).orderBy('id').select('id', 'sample_id', 'catalog_id') : [];
+  return rows.map((r) => {
+    const sets = all.filter((x) => x.sample_id === r.sample_id && x.catalog_id === r.catalog_id);
+    const o = parseJson<ObservationInput | null>(r.observation as string, null);
+    const cubes = (o?.grids?.cubes ?? []).filter((c) => c?.load !== null && c?.load !== undefined && c?.load !== '').length;
+    return { ...withSetLabel(r), age: ageOf(r.observation), grade: String(o?.header?.grade ?? ''), set_no: sets.findIndex((x) => x.id === r.id) + 1, set_count: sets.length, cubes };
+  });
+}
 /** Age at test (days) of cube / cement strength sets, so a report can be prepared per age. */
 function ageOf(obs: unknown): string | null {
   const o = parseJson<{ header?: Record<string, unknown> }>(obs as string, {});

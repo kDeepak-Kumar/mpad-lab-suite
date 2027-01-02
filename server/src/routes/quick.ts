@@ -50,7 +50,9 @@ quick.get('/quick-reports/:id', h(async (req) => {
     .select('t.id', 't.status', 't.report_id', 't.template_code', 't.observation', 'k.report_name', 'k.billing_name', 'k.method', 'u.name as assignee', 'd.status as report_status', 'd.number as report_number').orderBy('t.id').then((rows) => rows.map(withSetLabel));
   const client = await db('clients').where({ id: s.client_id }).first('id', 'name', 'type');
   const rep = tests.find((x) => x.report_id && x.report_status !== 'cancelled');
-  return { ...s, customer: (s.data as any)?.quickCustomer ?? {}, client, registered: client?.type !== 'system', tests, report: rep ? { id: rep.report_id, status: rep.report_status, number: rep.report_number } : null };
+  return { ...s, customer: (s.data as any)?.quickCustomer ?? {}, client, registered: client?.type !== 'system', tests, report: rep ? { id: rep.report_id, status: rep.report_status, number: rep.report_number } : null,
+    // more than one when the report was split
+    reports: [...new Map(tests.filter((x) => x.report_id && x.report_status !== 'cancelled').map((x) => [x.report_id, { id: x.report_id, status: x.report_status, number: x.report_number }])).values()] };
 }));
 
 /** Start a quick report: customer details as typed, sample details, tests from the rate card. */
