@@ -5,6 +5,7 @@ import { Alert, Badge, Button, Divider, Drawer, Group, Modal, MultiSelect, Paper
 import { IconBolt, IconCertificate, IconCircleCheck, IconFileAnalytics, IconLink, IconPencil, IconPlus, IconUserPlus } from '@tabler/icons-react';
 import { api, dmy, localToday, ok, useApi } from '../api';
 import { useCan, usePicklist } from '../ctx';
+import { CUBE_CODE, CubeSets, cubeLinesMissing, cubeTests, newCubeLine, type CubeLine } from '../components/CubeSets';
 import { ListView, type Col } from '../components/ListView';
 import { PageHeader, StatusBadge } from '../components/ui';
 import { ClientForm } from './Clients';
@@ -50,15 +51,18 @@ function NewQuick({ onClose }: { onClose: (id?: number) => void }) {
   const [c, setC] = useState<Record<string, string>>({ name: '' });
   const [v, setV] = useState<Record<string, string>>({ material: 'Concrete', received_date: localToday(), source: 'Sample supplied by the customer' });
   const [tests, setTests] = useState<string[]>([]);
+  const [cubes, setCubes] = useState<CubeLine[]>([newCubeLine()]);
   const [busy, setBusy] = useState(false);
   const testable = (catalog ?? []).filter((x) => x.active !== false && x.active !== 0 && x.obs_template_code);
   const forMat = testable.filter((x) => !v.material || x.material === v.material);
+  const cubeCat = testable.find((x) => x.obs_template_code === CUBE_CODE && tests.includes(String(x.id)));
+  const cubeMissing = cubeCat ? cubeLinesMissing(cubes, v.received_date) : [];
   const C = (k: string, label: string, props: any = {}) => <TextInput label={label} value={c[k] ?? ''} onChange={(e) => setC({ ...c, [k]: e.currentTarget.value })} {...props} />;
   const V = (k: string, label: string, props: any = {}) => <TextInput label={label} value={v[k] ?? ''} onChange={(e) => setV({ ...v, [k]: e.currentTarget.value })} {...props} />;
   const save = async () => {
     setBusy(true);
     try {
-      const r = await api<{ id: number; code: string }>('/quick-reports', { body: { customer: c, ...v, tests: tests.map(Number) } });
+      const r = await api<{ id: number; code: string }>('/quick-reports', { body: { customer: c, ...v, tests: tests.flatMap((id): (number | object)[] => (String(cubeCat?.id) === id ? cubeTests(Number(id), cubes) : [Number(id)])) } });
       ok(`Quick report ${r.code} started – enter the observations next`); onClose(r.id);
     } catch { /* shown */ } finally { setBusy(false); }
   };
@@ -77,7 +81,8 @@ function NewQuick({ onClose }: { onClose: (id?: number) => void }) {
           {V('specification', 'Specification / grade')}{V('source', 'Source')}
         </SimpleGrid>
         <MultiSelect label="Tests" placeholder={forMat.length ? 'Choose tests' : 'No tests with an observation sheet for this material'} searchable data={forMat.map((x) => ({ value: String(x.id), label: x.report_name || x.billing_name }))} value={tests} onChange={setTests} />
-        <Group className="form-actions" justify="flex-end"><Button variant="default" onClick={() => onClose()}>Cancel</Button><Button loading={busy} disabled={!c.name?.trim() || !tests.length} onClick={save}>Start and enter observations</Button></Group>
+        {cubeCat && <CubeSets lines={cubes} onChange={setCubes} received={v.received_date} />}
+        <Group className="form-actions" justify="flex-end">{cubeMissing.length > 0 && <Text size="xs" c="dimmed">Still needed: {cubeMissing.join(', ')}</Text>}<Button variant="default" onClick={() => onClose()}>Cancel</Button><Button loading={busy} disabled={!c.name?.trim() || !tests.length || cubeMissing.length > 0} onClick={save}>Start and enter observations</Button></Group>
       </Stack>
     </FormSheet>
   );
@@ -111,7 +116,7 @@ function QuickDrawer({ id, onClose }: { id: number; onClose: () => void }) {
             {q.tests.map((t: any) => (
               <Paper key={t.id} withBorder p="xs" radius="md">
                 <Group justify="space-between" wrap="nowrap">
-                  <div><Text size="sm" fw={550}>{t.report_name || t.billing_name}</Text><Text size="xs" c="dimmed">{t.assignee ? `Assigned to ${t.assignee}` : ''}</Text></div>
+                  <div><Text size="sm" fw={550}>{t.report_name || t.billing_name}</Text><Text size="xs" c="dimmed">{[t.set_label, t.assignee && `Assigned to ${t.assignee}`].filter(Boolean).join(' · ')}</Text></div>
                   <Group gap={6} wrap="nowrap"><StatusBadge status={t.status} /><Button size="compact-sm" variant={['pending', 'in_progress', 'returned'].includes(t.status) ? 'filled' : 'default'} onClick={() => nav(`/tests/${t.id}`)}>{['pending', 'in_progress', 'returned'].includes(t.status) ? 'Enter' : 'Open'}</Button></Group>
                 </Group>
               </Paper>

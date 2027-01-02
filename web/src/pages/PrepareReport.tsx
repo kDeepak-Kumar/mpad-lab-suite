@@ -35,7 +35,7 @@ export function PrepareReport() {
       if (r.ids?.length > 1) { ok(`${r.ids.length} report drafts created`); nav('/reports'); } else nav(`/documents/${r.id}`);
     } finally { setBusy(false); }
   };
-  const label = (t: any) => `${t.report_name || t.billing_name}${t.age ? ` – ${t.age} days` : ''}${t.completed_at ? ` (tested ${dmy(t.completed_at)})` : ''}`;
+  const label = (t: any) => `${t.report_name || t.billing_name}${t.set_label ? ` – ${t.set_label}` : ''}${t.completed_at ? ` (tested ${dmy(t.completed_at)})` : ''}`;
   return (
     <>
       <PageHeader title="Prepare test report" subtitle="Only observation sheets accepted by a reviewer appear here. Tick the parameters for the report – pending results (e.g. 28-day cubes) can follow on a later report."

@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import type { Knex } from 'knex';
+import { z } from 'zod';
 import {
-  counterScope, CUBE_DIM_KEYS, type ReportTable, formatNumber, formatDate, DEFAULT_NUMBERING, type ObservationTemplate, evaluateObservation,
+  counterScope, addDaysIso, prefilledObservation, setLabel, CUBE_DIM_KEYS, type ReportTable, formatNumber, formatDate, DEFAULT_NUMBERING, type ObservationTemplate, evaluateObservation,
   formatValue, stateName, type ObservationInput, reportSpec, reportTableRows, chartSeries, allCharts, fillRefs, reportTexts, reportInfoRows, boreLogData, evaluate, isError, partShown, type BoreLogData, snapTest, type TestSnap, type ExtraValue, type ReportCustomer,
 } from '@suite/shared';
 import { db, insert, now, parseJson, row, toJson } from './db';
@@ -82,6 +83,24 @@ export async function getObsTemplate(cid: number, code: string, version?: number
   const r = version ? await q.andWhere({ version }).first() : await q.orderBy('version', 'desc').first();
   if (!r) throw new HttpError(404, `Observation template ${code} not found`);
   return { ...parseJson<ObservationTemplate>(r.definition, {} as ObservationTemplate), version: r.version, _id: r.id };
+}
+
+/** A test row with the details of its set ("M25 · 28 days · cast …") instead of the whole observation. */
+export function withSetLabel<T extends { observation?: unknown }>({ observation, ...r }: T) {
+  return { ...r, set_label: setLabel(parseJson<{ header?: Record<string, unknown> }>(observation as string, {})?.header) };
+}
+
+/** Details of one set given at registration (grade, casting date, age…) and its number of specimens. */
+export const setSchema = { header: z.record(z.union([z.string().max(200), z.number(), z.null()])).optional(), rows: z.number().int().min(1).max(12).optional() };
+/** The observation sheet and due date a set starts with. Cubes are due on casting date + age. */
+export function startSet(tpl: ObservationTemplate, set: { header?: Record<string, unknown>; rows?: number }, received: string): { observation?: string; due?: string } {
+  if (!set.header && !set.rows) return {};
+  const { input, issues } = prefilledObservation(tpl, set.header ?? {}, set.rows);
+  const cast = input.header.casting_date as string | undefined, age = Number(input.header.age);
+  if (cast && cast > received) issues.push('The casting date cannot be after the received date');
+  if (issues.length) throw new HttpError(400, `${tpl.name}: ${issues.join('; ')}`);
+  const due = cast && age > 0 ? addDaysIso(cast, age) : undefined;
+  return { observation: toJson(input) as string, due: due && due < received ? received : due };
 }
 
 export async function getDocTemplate(cid: number, kind: string, id?: number | null) {

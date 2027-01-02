@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { isIsoDate } from '@suite/shared';
 import { db, insert, now, parseJson, row, today, toJson } from '../db';
 import { can, h, HttpError, requireAuth } from '../auth';
-import { audit, buildReportData, getObsTemplate, nextNumber } from '../services';
+import { audit, buildReportData, getObsTemplate, nextNumber, setSchema, startSet, withSetLabel } from '../services';
 
 /**
  * Quick test reports: tests, observations and a signed report without registering a sample or a client first.
@@ -47,7 +47,7 @@ quick.get('/quick-reports/:id', h(async (req) => {
   const s = row(await db('samples').where({ id: Number(req.params.id), company_id: req.user.company_id }).first(), ['data']);
   if (!s) throw new HttpError(404, 'Quick report not found');
   const tests = await db('tests as t').leftJoin('catalog as k', 'k.id', 't.catalog_id').leftJoin('users as u', 'u.id', 't.assigned_to').leftJoin('documents as d', 'd.id', 't.report_id').where('t.sample_id', s.id)
-    .select('t.id', 't.status', 't.report_id', 't.template_code', 'k.report_name', 'k.billing_name', 'k.method', 'u.name as assignee', 'd.status as report_status', 'd.number as report_number');
+    .select('t.id', 't.status', 't.report_id', 't.template_code', 't.observation', 'k.report_name', 'k.billing_name', 'k.method', 'u.name as assignee', 'd.status as report_status', 'd.number as report_number').orderBy('t.id').then((rows) => rows.map(withSetLabel));
   const client = await db('clients').where({ id: s.client_id }).first('id', 'name', 'type');
   const rep = tests.find((x) => x.report_id && x.report_status !== 'cancelled');
   return { ...s, customer: (s.data as any)?.quickCustomer ?? {}, client, registered: client?.type !== 'system', tests, report: rep ? { id: rep.report_id, status: rep.report_status, number: rep.report_number } : null };
@@ -60,10 +60,10 @@ quick.post('/quick-reports', h(async (req) => {
   const b = z.object({
     customer: customerSchema, material: z.string().trim().min(1, 'Choose the material').max(60), description: z.string().max(300).optional().nullable(), quantity: z.string().max(80).optional().nullable(),
     received_date: isoDate, source: z.string().max(200).optional().nullable(), customer_ref: z.string().max(200).optional().nullable(), specification: z.string().max(200).optional().nullable(),
-    sample_label: z.string().max(80).optional().nullable(), tests: z.array(z.number().int()).min(1, 'Choose at least one test').max(40),
+    sample_label: z.string().max(80).optional().nullable(), tests: z.array(z.union([z.number().int().transform((catalog_id): { catalog_id: number; header?: Record<string, unknown>; rows?: number } => ({ catalog_id })), z.object({ catalog_id: z.number().int(), ...setSchema })])).min(1, 'Choose at least one test').max(40),
   }).parse(req.body);
-  const cats = await db('catalog').whereIn('id', b.tests).andWhere({ company_id: cid });
-  if (cats.length !== new Set(b.tests).size) throw new HttpError(400, 'A chosen test is not in the rate card');
+  const cats = await db('catalog').whereIn('id', b.tests.map((t) => t.catalog_id)).andWhere({ company_id: cid });
+  if (cats.length !== new Set(b.tests.map((t) => t.catalog_id)).size) throw new HttpError(400, 'A chosen test is not in the rate card');
   const missing = cats.filter((c) => !c.obs_template_code);
   if (missing.length) throw new HttpError(400, `No observation sheet linked to: ${missing.map((m) => m.billing_name).join(', ')}. Link one in Rate card.`);
   const client = await systemClient(cid);
@@ -75,10 +75,12 @@ quick.post('/quick-reports', h(async (req) => {
       received_date: b.received_date, customer_ref: b.customer_ref ?? null, specification: b.specification ?? null, sample_label: b.sample_label ?? null, accreditation: 'Non-NABL',
       data: toJson({ quickCustomer: b.customer }), status: 'registered', created_at: now(),
     });
-    for (const [i, c] of cats.entries()) {
-      await insert(trx, 'tests', { company_id: cid, sample_id: id, catalog_id: c.id, template_code: tpls[i].code, template_version: tpls[i].version, status: 'pending', assigned_to: req.user.id, due_date: b.received_date, created_at: now() });
+    for (const t of b.tests) {
+      const i = cats.findIndex((x) => x.id === t.catalog_id), c = cats[i];
+      const start = startSet(tpls[i], t, b.received_date);
+      await insert(trx, 'tests', { company_id: cid, sample_id: id, catalog_id: c.id, template_code: tpls[i].code, template_version: tpls[i].version, status: 'pending', assigned_to: req.user.id, due_date: start.due ?? b.received_date, created_at: now(), ...(start.observation ? { observation: start.observation } : {}) });
     }
-    await audit(trx, req.user, 'sample', id, 'quick report started', { code, customer: b.customer.name, tests: cats.length });
+    await audit(trx, req.user, 'sample', id, 'quick report started', { code, customer: b.customer.name, tests: b.tests.length });
     return { id, code };
   });
 }));

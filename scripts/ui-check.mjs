@@ -155,6 +155,37 @@ if (!r2.includes('Free Swell Index')) problems.push('admin: FSI result missing')
 }
 await ad.screenshot({ path: `${out}/admin-nabl-report.png`, fullPage: true });
 
+// cube sets by grade at registration: M20 – 1 set, M25 – 2 sets → three prefilled observation sheets
+{
+  const past = new Date(Date.now() - 20 * 864e5).toLocaleDateString('en-CA');
+  await ad.goto(`${base}/samples?new=1&client=2`); await ad.waitForTimeout(800);
+  const pick = async (label, option) => { await ad.getByRole('textbox', { name: label }).last().click(); await ad.getByRole('option', { name: option }).last().click(); };
+  await pick('Material', 'Concrete');
+  await pick('Tests to perform', /Compressive strength of concrete cubes/i);
+  await ad.keyboard.press('Escape').catch(() => {});
+  const box = ad.getByRole('group', { name: 'Cube sets' });
+  await pick('Grade', 'M20');
+  await box.getByLabel('Date of casting').fill(past);
+  await box.getByRole('button', { name: 'Add another grade or date' }).click();
+  await pick('Grade', 'M25');
+  await box.getByLabel('Number of sets').last().fill('2'); await box.getByLabel('Number of sets').last().blur();
+  if (!(await box.innerText()).includes('Total: 3 sets, 9 cubes')) problems.push('cube sets: total not 3 sets, 9 cubes');
+  await box.scrollIntoViewIfNeeded(); await shot(ad, 'cube-sets-register');
+  await ad.getByRole('button', { name: 'Register sample', exact: true }).last().click(); await ad.waitForTimeout(1500);
+  const sheets = (await api(ad, '/tests?status=pending')).filter((t) => /^M2[05]/.test(t.set_label)).sort((a, b) => b.id - a.id).slice(0, 3).reverse();
+  if (sheets.map((t) => t.set_label.slice(0, 3)).join() !== 'M20,M25,M25') problems.push(`cube sets: sheets are ${sheets.map((t) => t.set_label).join(' | ')}`);
+  else {
+    await ad.goto(`${base}/tests/${sheets[0].id}`);
+    const strip = ad.getByRole('group', { name: 'Sets on this sample' }); await strip.waitFor();
+    await strip.getByRole('button').nth(1).click(); await ad.waitForURL(`**/tests/${sheets[1].id}`); await ad.waitForTimeout(800);
+    if ((await ad.getByRole('textbox', { name: 'Grade of concrete' }).inputValue()) !== 'M25') problems.push('cube sets: grade not prefilled on the sheet');
+    if ((await ad.getByLabel('Date of casting').inputValue()) !== past) problems.push('cube sets: casting date not prefilled on the sheet');
+    if ((await ad.locator('table.grid-input tbody tr').count()) !== 3) problems.push('cube sets: sheet does not have 3 rows');
+    await shot(ad, 'cube-sets-sheet');
+    await ad.goto(`${base}/samples?open=${sheets[0].sample_id}`); await ad.waitForTimeout(600); await shot(ad, 'cube-sets-sample');
+  }
+}
+
 // quote with quantity and GST switched on
 await ad.goto(`${base}/quotes/new?client=1`);
 await ad.getByRole('button', { name: 'Create draft' }).click();
