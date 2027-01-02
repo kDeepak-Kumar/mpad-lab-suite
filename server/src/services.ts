@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Knex } from 'knex';
 import {
-  counterScope, formatNumber, formatDate, DEFAULT_NUMBERING, type ObservationTemplate, evaluateObservation,
+  counterScope, CUBE_DIM_KEYS, type ReportTable, formatNumber, formatDate, DEFAULT_NUMBERING, type ObservationTemplate, evaluateObservation,
   formatValue, stateName, type ObservationInput, reportSpec, reportTableRows, chartSeries, allCharts, fillRefs, reportTexts, reportInfoRows, boreLogData, evaluate, isError, partShown, type BoreLogData, snapTest, type TestSnap, type ExtraValue, type ReportCustomer,
 } from '@suite/shared';
 import { db, insert, now, parseJson, row, toJson } from './db';
@@ -96,6 +96,16 @@ const rangeText = (dates: (string | null | undefined)[]) => {
   return d[0] === d[d.length - 1] ? formatDate(d[0]) : `${formatDate(d[0])} to ${formatDate(d[d.length - 1])}`;
 };
 
+/** The cube table always carries the dimensions and density; the report option decides whether they print. */
+function withCubeDims(tpl: ObservationTemplate, rt: ReportTable): ReportTable {
+  const g = tpl.code === 'CUBE-COMP' && rt.grid === 'cubes' ? tpl.grids.find((x) => x.key === 'cubes') : undefined;
+  if (!g) return rt;
+  const missing = CUBE_DIM_KEYS.filter((k) => !rt.columns.some((c) => c.key === k))
+    .flatMap((k) => g.columns.filter((c) => c.key === k).map((c) => ({ key: k, label: c.unit ? `${c.label} (${c.unit})` : c.label, decimals: c.decimals })));
+  const at = rt.columns.findIndex((c) => c.key === 'id') + 1;
+  return { ...rt, columns: [...rt.columns.slice(0, at), ...missing, ...rt.columns.slice(at)] };
+}
+
 /** Build the data snapshot of a test report from accepted tests on one or more samples. */
 export async function buildReportData(cid: number, testIds: number[]) {
   const tests = (await db('tests').whereIn('id', testIds).andWhere({ company_id: cid })).map((t) => row(t, ['observation', 'results', 'checks'])!);
@@ -117,7 +127,7 @@ export async function buildReportData(cid: number, testIds: number[]) {
   type Series = { label: string; dashed?: boolean; markers?: boolean; points: [number, number][] };
   const charts: { title: string; xLabel: string; yLabel: string; sample: string; xLog?: boolean; yLog?: boolean; yReverse?: boolean; xTop?: boolean; xMin?: number; xMax?: number; yMin?: number; yMax?: number; fit?: string; note?: string; points: [number, number][]; series: Series[] }[] = [];
   const tables: { title: string; sample: string; columns: string[]; rows: string[][] }[] = [];
-  type Table = { title: string; sample: string; columns: string[]; rows: string[][] };
+  type Table = { title: string; sample: string; columns: string[]; rows: string[][]; dims?: number[] };
   const details: { title: string; sample: string; info: [string, string][]; texts: { title?: string; text: string }[]; tables: Table[]; charts: typeof charts }[] = [];
   const borelogs: (BoreLogData & { sample: string })[] = [];
   const intros: { code: string; title: string; texts: { title?: string; text: string }[] }[] = [];
@@ -163,8 +173,10 @@ export async function buildReportData(cid: number, testIds: number[]) {
     }
     const dTables: Table[] = [];
     for (const rt of (tpl.reportTables ?? []).filter((x) => shown(`table:${x.title}`))) {
-      const body = reportTableRows(tpl, rt, res);
-      if (body.length) dTables.push({ title: rt.title, sample: sampleIds.length > 1 ? sampleLabel : '', columns: rt.columns.map((c) => c.label), rows: body });
+      const full = withCubeDims(tpl, rt);
+      const body = reportTableRows(tpl, full, res);
+      const dims = tpl.code === 'CUBE-COMP' ? full.columns.flatMap((c, i) => (CUBE_DIM_KEYS.includes(c.key) ? [i] : [])) : [];
+      if (body.length) dTables.push({ title: rt.title, sample: sampleIds.length > 1 ? sampleLabel : '', columns: full.columns.map((c) => c.label), rows: body, ...(dims.length ? { dims } : {}) });
     }
     if (tpl.reportIntro?.length && !intros.some((x) => x.code === tpl.code)) intros.push({ code: tpl.code, title: cat?.report_name || tpl.name, texts: reportTexts(tpl, res, 'intro') });
     const info = shown('info') ? reportInfoRows(tpl, res) : [], texts = shown('text') ? reportTexts(tpl, res) : [];

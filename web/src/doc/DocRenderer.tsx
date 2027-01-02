@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { amountInWords, fillPlaceholders, formatDate, inr, type Block, type Column, type DocTemplate, type ReportLayout } from '@suite/shared';
+import { amountInWords, fillPlaceholders, formatDate, inr, visibleTable, type Block, type Column, type DocTemplate, type ReportLayout } from '@suite/shared';
 import { layoutBlocks, type LayoutEdit } from './LayoutView';
 import qrcode from 'qrcode-generator';
 import { LineChart } from './Chart';
@@ -401,7 +401,7 @@ function ResultExtras({ p, pr }: { p: RenderInput; pr: Record<string, any> }) {
                   ))}</tbody>
                 </table>
               )}
-              {pr.showTables !== false && (dt.tables ?? []).map((tb: any, j: number) => <DetailTable key={j} tb={tb} band={j === 0 && dt.info.length === 0 ? `${dt.title}${dt.sample ? ` – ${dt.sample}` : ''}` : undefined} />)}
+              {pr.showTables !== false && (dt.tables ?? []).map((tb: any, j: number) => <DetailTable key={j} tb={visibleTable(tb, d.options)} band={j === 0 && dt.info.length === 0 ? `${dt.title}${dt.sample ? ` – ${dt.sample}` : ''}` : undefined} />)}
               {!d.hideCharts && (dt.charts ?? []).map((ch: any, j: number) => { fig++; return <div key={'c' + j} style={{ textAlign: 'center', breakInside: 'avoid', margin: '8px 0' }}><LineChart points={ch.points} series={ch.series} xLog={ch.xLog} yLog={ch.yLog} yReverse={ch.yReverse} xTop={ch.xTop} xMin={ch.xMin} xMax={ch.xMax} yMin={ch.yMin} yMax={ch.yMax} fit={ch.fit} title={`Fig. ${fig}: ${ch.title}`} xLabel={ch.xLabel} yLabel={ch.yLabel} note={ch.note} width={620} height={380} /></div>; })}
               {dt.texts.map((x: any, j: number) => <p key={j} style={{ margin: '3px 0', fontSize: '9.5pt', textAlign: 'justify' }}>{x.title && <b>{x.title}: </b>}{x.text}</p>)}
             </div>

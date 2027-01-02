@@ -663,6 +663,8 @@ console.log('26. Test-specific report formats, split reports, client fields, edi
   const res3 = L.sections.find((x) => x.role === 'results');
   expect(res3.rows.length === 4 && txt(res3.rows[1][4].h) === '3' && res3.rows[1][8].rs === 3, '3-day report holds only the 3-day set (3 cubes, average merged)');
   expect(flat(L).includes(client.name) && flat(L).includes(`Project / site*|${site.project || site.name}`) && flat(L).includes('Customer reference*|RPPL/QC/Oct/2026, dated 29-10-2026') && flat(L).includes('Date & time of receipt|') && flat(L).includes(', 11:40') && flat(L).includes('Mode of packing|Sealed bag') && flat(L).includes('Test location|Laboratory (permanent facility)') && !flat(L).includes('Environmental conditions'), 'customer block from the client master, project and customer reference; no environmental conditions on a concrete report');
+  const cubeTable = r3.data.details[0].tables[0];
+  expect(!/Length|Breadth|Height|Density/.test(flat({ sections: [res3] })) && cubeTable.dims.map((i) => cubeTable.columns[i].split(' ')[0]).join() === 'Length,Breadth,Height,Density', 'cube dimensions and density are kept with the report but hidden by default');
   const band = L.sections.find((x) => x.role === 'idband');
   expect(band && !flat({ sections: [band] }).includes(client.name) && band.rows[0].some((c) => /ULR NO\./.test(c.h)) === (r3.accreditation === 'NABL') && band.rows[0].some((c) => /\{\{pageOf\}\}/.test(c.h)), 'identification band: report no., ULR only on NABL reports, issue date, page');
   expect(flat(L).includes('Additional details*|Vehicle No TS 08 UH 9299, Invoice No 6676') && !flat(L).includes('not printed'), 'additional information printed; fields marked "not on report" are left off');

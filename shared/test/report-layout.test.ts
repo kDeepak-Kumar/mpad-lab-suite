@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   anchorOf, certCode, formatNumber, DEFAULT_NUMBERING, buildLayout, normalizeObservation, cleanHtml, cleanLayout, deleteCol, deleteRow, evaluateObservation, CIVIL_LAB_TEMPLATES, fillTokens, htmlToText, insertCol, insertRow, mergeCells,
-  pickFormat, refreshRoles, addRowBelow, limitsOf, outOfLimit, sentenceCase, resizeCol, snapTest, splitCell, table, unfillTokens, type TableSection, type TestSnap,
+  pickFormat, refreshRoles, addRowBelow, limitsOf, outOfLimit, sentenceCase, resizeCol, snapTest, splitCell, table, unfillTokens, visibleTable, type TableSection, type TestSnap,
 } from '../src/index';
 
 const grid = (t: TableSection) => t.rows.map((r) => r.map((c) => (c.m ? '·' : htmlToText(c.h) || '_') + ((c.rs ?? 1) > 1 ? `↓${c.rs}` : '') + ((c.cs ?? 1) > 1 ? `→${c.cs}` : '')).join(' '));
@@ -102,6 +102,19 @@ describe('report formats', () => {
     expect(pickFormat(['SOIL-FDD-CC'])).toBe('field-density');
     expect(pickFormat(['PROCTOR-HEAVY', 'ATTERBERG'])).toBe('soil');
     expect(pickFormat(['NDT-RH'])).toBe('generic');
+  });
+  it('cube report: dimensions and density print only when asked for', () => {
+    const results = (options: object) => buildLayout({ data: { ...base, tests: [cube(1, 28, [879.8, 871.7, 842.4])], customer, options } }).sections.find((s) => s.type === 'table' && s.role === 'results') as TableSection;
+    const heads = (t: TableSection) => t.rows[0].map((c) => htmlToText(c.h)).join('|');
+    expect(heads(results({}))).not.toMatch(/Length|Breadth|Height|Density/);
+    const t = results({ showCubeDims: true });
+    expect(heads(t)).toMatch(/Length \(mm\)\|Breadth \(mm\)\|Height \(mm\)\|Weight \(kg\)\|Density/);
+    expect(t.rows[1].slice(5, 10).map((c) => htmlToText(c.h))).toEqual(['150', '150', '150', '8.300', '2459']);
+    expect(t.rows.every((r) => r.length === t.cols.length)).toBe(true);
+    expect(t.rows[1][12].rs).toBe(3);
+    const tb = { title: 'x', columns: ['ID', 'Length', 'Load'], rows: [['C1', '150', '640']], dims: [1] };
+    expect(visibleTable(tb)).toMatchObject({ columns: ['ID', 'Load'], rows: [['C1', '640']] });
+    expect(visibleTable(tb, { showCubeDims: true })).toBe(tb);
   });
   it('cube report: standard details section (band, customer, sample, testing) and one row per cube', () => {
     const l = buildLayout({ data: { ...base, accreditation: 'NABL', ulr: 'TC752326000003170F', jobCodeText: 'Concrete : MPAD/0044/10/2026', receivedTime: '11:40', customerRefDate: '29-10-2026', envText: '27 °C, 65 % RH', testLocation: 'Laboratory (permanent facility)', tests: [cube(1, 28, [879.8, 871.7, 842.4])], customer, options: {} } });

@@ -28,13 +28,26 @@ export function ReportContents({ data, onChange, disabled }: { data: Record<stri
     if (tests.filter((t) => !next.has(String(t.id))).length === 0) return; // keep at least one test
     setOpts({ excluded: [...next] }, 'rebuild');
   };
+  // cube reports: dimensions and density are hidden unless this report asks for them
+  const hasCubes = tests.some((t) => t.code === 'CUBE-COMP' && !ex.has(String(t.id))) && (!layout || ['cubes', 'generic'].includes(layout.format));
+  const cubeOption = hasCubes && (
+    <Paper withBorder p="sm">
+      <Text size="sm" fw={600} mb={6}>Cube details</Text>
+      <Checkbox size="xs" disabled={disabled} label="Hide length, breadth, height and density" checked={!opts.showCubeDims}
+        onChange={(e) => setOpts({ showCubeDims: !e.currentTarget.checked }, layout?.format === 'cubes' ? 'rebuild' : [])} />
+      <Text size="xs" c="dimmed" mt={4}>Untick to print them for each cube on this report.</Text>
+    </Paper>
+  );
   if (!layout) {
     return (
+      <Stack gap="sm">
       <Paper withBorder p="sm">
         <Text size="sm" fw={600}>Report format</Text>
         <Text size="xs" c="dimmed" mb={6}>This report was prepared before editable report formats. Convert it to edit tables and text directly on the report.</Text>
         <Button size="xs" disabled={disabled} onClick={() => rebuild(data, false)}>Convert to editable layout</Button>
       </Paper>
+      {cubeOption}
+      </Stack>
     );
   }
   const extra = (data.extra ?? []) as { key: string; label: string; value: string; sample?: string }[];
@@ -73,6 +86,7 @@ export function ReportContents({ data, onChange, disabled }: { data: Record<stri
           </Stack>
         </Paper>
       )}
+      {cubeOption}
       <Paper withBorder p="sm">
         <Text size="sm" fw={600}>Customer</Text>
         {c ? <Text size="xs" c="dimmed">{c.name}{c.project ? ` · Project: ${c.project}` : ''}{c.customerRef ? ` · Ref: ${c.customerRef}` : ''} – from the client master. Changes typed in the report apply to this report only.</Text>

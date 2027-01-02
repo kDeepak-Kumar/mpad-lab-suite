@@ -66,6 +66,18 @@ export interface ReportOptions {
   excluded?: string[];
   /** Force a format instead of the one picked from the tests. */
   format?: string;
+  /** Print length, breadth, height and density of each cube (left off unless switched on). */
+  showCubeDims?: boolean;
+}
+/** Cube readings that print only when `showCubeDims` is on. */
+export const CUBE_DIM_KEYS = ['l', 'b', 'h', 'dens'];
+/** A table of readings on a report; `dims` are the indexes of the cube dimension and density columns. */
+export interface DetailTableData { title: string; sample?: string; columns: string[]; rows: string[][]; dims?: number[] }
+/** The table as printed: cube dimensions and density are left out unless the report asks for them. */
+export function visibleTable<T extends DetailTableData>(t: T, options?: ReportOptions): T {
+  if (!t.dims?.length || options?.showCubeDims) return t;
+  const keep = <V,>(r: V[]) => r.filter((_, i) => !t.dims!.includes(i));
+  return { ...t, columns: keep(t.columns), rows: t.rows.map(keep) };
 }
 export interface FormatInput {
   data: Record<string, any> & { tests?: TestSnap[]; customer?: ReportCustomer; extra?: ExtraValue[]; options?: ReportOptions };
@@ -378,8 +390,10 @@ type Builder = (tests: TestSnap[], d: FormatInput['data']) => Section[];
 const CUBE_AGE_PCT: Record<number, number> = { 3: 45, 7: 60, 14: 85 };
 const fckOf = (g?: string) => { const m = /M\s*-?\s*(\d{2,3})/i.exec(g ?? ''); return m ? Number(m[1]) : NaN; };
 const cubes: Builder = (tests, d) => {
+  const dims = !!d.options?.showCubeDims;
   const rows: CellSpec[][] = [[
-    C('Sl. no'), C('Grade of concrete*'), C('Date of casting*'), C('Date of testing'), C('Age at test (days)*'), C('Weight (kg)'), C('Load (kN)'), H('Compressive strength (N/mm<sup>2</sup>)'), H('Average compressive strength (N/mm<sup>2</sup>)'),
+    C('Sl. no'), C('Grade of concrete*'), C('Date of casting*'), C('Date of testing'), C('Age at test (days)*'),
+    ...(dims ? [C('Length (mm)'), C('Breadth (mm)'), C('Height (mm)')] : []), C('Weight (kg)'), ...(dims ? [H('Density (kg/m<sup>3</sup>)')] : []), C('Load (kN)'), H('Compressive strength (N/mm<sup>2</sup>)'), H('Average compressive strength (N/mm<sup>2</sup>)'),
   ]];
   let n = 0;
   for (const t of tests) {
@@ -395,7 +409,8 @@ const cubes: Builder = (tests, d) => {
       const first = i === 0;
       rows.push([
         C(`${++n}.`), first ? H(grade || '--', { rs: k }) : null, first ? C(short(t.header.casting_date) || '--', { rs: k }) : null, first ? C(short(t.completed || t.started) || '--', { rs: k }) : null,
-        first ? C(t.header.age || '--', { rs: k }) : null, C(fix(c.mass, 3) || '--'), C(fix(c.load, 1) || '--'), C(c.fc || '--'), first ? C(t.results.avg || '--', { rs: k, ...flag(t.results.avg, lim) }) : null,
+        first ? C(t.header.age || '--', { rs: k }) : null,
+        ...(dims ? [C(c.l || '--'), C(c.b || '--'), C(c.h || '--')] : []), C(fix(c.mass, 3) || '--'), ...(dims ? [C(c.dens || '--')] : []), C(fix(c.load, 1) || '--'), C(c.fc || '--'), first ? C(t.results.avg || '--', { rs: k, ...flag(t.results.avg, lim) }) : null,
       ]);
     }
   }
@@ -406,7 +421,8 @@ const cubes: Builder = (tests, d) => {
   return [
     ...reportDetails(d, tests),
     title('COMPRESSIVE STRENGTH OF CONCRETE CUBES'),
-    table([6, 15, 11, 11, 9, 10, 10, 13, 15], rows, { head: 1, role: 'results', sz: 9.5 }),
+    dims ? table([4, 11, 8.5, 8.5, 6, 6.5, 7, 6.5, 6.5, 7.5, 6.5, 10.75, 10.75], rows, { head: 1, role: 'results', sz: 8.5 })
+      : table([6, 15, 11, 11, 9, 10, 10, 13, 15], rows, { head: 1, role: 'results', sz: 9.5 }),
     req,
     ...extraSections(d),
     ...remarksSection(d), ...notesSection(d), endSection(),
