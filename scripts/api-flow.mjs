@@ -727,6 +727,65 @@ console.log('26. Test-specific report formats, split reports, client fields, edi
   await api('owner', 'POST', `/documents/${two.ids[0]}/issue`);
   const smpDone = await api('frontdesk', 'GET', `/samples/${smp.id}`);
   expect(smpDone.status === 'reported', 'sample is reported once every age is reported');
+
+  console.log('27. Split reports: by grade when preparing, late on a verified draft, and after signing');
+  const job = async () => {
+    const x = await api('frontdesk', 'POST', '/samples?force=1', { client_id: client.id, site_id: site.id, material: 'Concrete', received_date: today, accreditation: cube.nabl ? 'NABL' : 'Non-NABL', report_split: 'grade',
+      tests: ['M20', 'M25', 'M25'].map((grade) => ({ catalog_id: cube.id, assigned_to: tech.id, rows: 3, header: { grade, age: 28 } })) });
+    const ids = (await api('frontdesk', 'GET', `/samples/${x.id}`)).tests.map((t) => t.id);
+    for (const id of ids) {
+      const { observation } = await api('tech', 'GET', `/tests/${id}`);
+      observation.grids.cubes.forEach((c, i) => Object.assign(c, { id: `C${i + 1}`, l: 150, b: 150, h: 150, mass: 8.3, load: 700 + i * 10 }));
+      await api('tech', 'PUT', `/tests/${id}/observation`, { observation, started_at: today, completed_at: today }); await api('tech', 'POST', `/tests/${id}/submit`);
+    }
+    return { sid: x.id, ids };
+  };
+  const accept = async (ids) => { for (const id of ids) await api('reviewer', 'POST', `/tests/${id}/review`, { action: 'accept' }); };
+  const gradesOn = async (id) => (await api('reviewer', 'GET', `/documents/${id}`)).data.tests.map((t) => t.header.grade).join();
+  const A = await job();
+  await accept(A.ids.slice(0, 2));
+  const ready = (await api('reviewer', 'GET', '/reports/pending-tests')).filter((t) => t.sample_id === A.sid);
+  expect(ready.length === 2 && ready.every((t) => t.report_split === 'grade' && t.set_count === 3 && t.cubes === 3), 'Prepare report knows the choice made at registration and the cubes of each set');
+  expect((await api('reviewer', 'GET', '/reports/waiting-tests')).filter((t) => t.sample_id === A.sid).map((t) => t.set_no).join() === '3', 'the set that is not accepted yet is listed as waiting');
+  await accept(A.ids.slice(2));
+  expect(await fail(() => api('reviewer', 'POST', '/reports', { testIds: A.ids, groups: [[A.ids[0]], [A.ids[1]]] })), 'a chosen set left out of every report is refused');
+  expect(await fail(() => api('reviewer', 'POST', '/reports', { testIds: A.ids, groups: [[A.ids[0], A.ids[1]], [A.ids[1], A.ids[2]]] })), 'a new result on two reports is refused');
+  const byGrade = await api('reviewer', 'POST', '/reports', { testIds: A.ids, groups: [[A.ids[0]], [A.ids[1], A.ids[2]]] });
+  expect(byGrade.ids.length === 2 && (await gradesOn(byGrade.ids[0])) === 'M20' && (await gradesOn(byGrade.ids[1])) === 'M25,M25', 'M20 on one report, both M25 sets on another');
+  // the customer calls when the combined report is already verified
+  const B = await job(); await accept(B.ids);
+  const all = (await api('reviewer', 'POST', '/reports', { testIds: B.ids })).id;
+  await api('reviewer', 'PUT', `/documents/${all}`, { data: { remarks: 'Checked at site.' } });
+  await api('reviewer', 'POST', `/reports/${all}/workflow`, { action: 'submit' }); await api('owner', 'POST', `/reports/${all}/workflow`, { action: 'verify' });
+  const G = [[B.ids[0]], [B.ids[1], B.ids[2]]];
+  expect(await fail(() => api('tech', 'POST', `/reports/${all}/split`, { groups: G })), 'a technician cannot split a report');
+  const late = await api('reviewer', 'POST', `/reports/${all}/split`, { groups: G });
+  const [p1, p2] = await Promise.all(late.ids.map((i) => api('reviewer', 'GET', `/documents/${i}`)));
+  expect(late.ids[0] === all && p1.status === 'draft' && p2.status === 'draft' && p1.data.tests.length === 1 && p2.data.tests.length === 2, 'a verified report splits into two drafts that need verification again');
+  expect([p1, p2].every((d) => flat(d.data.layout).includes('Checked at site.')), 'remarks are copied to each part');
+  const sign = async (id) => { await api('reviewer', 'POST', `/reports/${id}/workflow`, { action: 'submit' }); await api('owner', 'POST', `/reports/${id}/workflow`, { action: 'verify' }); return api('owner', 'POST', `/documents/${id}/issue`); };
+  const s1 = await sign(late.ids[0]), s2 = await sign(late.ids[1]);
+  expect(s1.number !== s2.number && (!cube.nabl || (s1.ulr && s2.ulr && s1.ulr !== s2.ulr)), 'each part gets its own report number and ULR');
+  expect((await api('frontdesk', 'GET', `/samples/${B.sid}`)).status === 'reported', 'the sample is reported once both parts are signed');
+  // the customer calls after signing: amend, then split
+  const C = await job(); await accept(C.ids);
+  const whole = (await api('reviewer', 'POST', '/reports', { testIds: C.ids })).id; const w = await sign(whole);
+  const H = [[C.ids[0]], [C.ids[1], C.ids[2]]];
+  expect(await fail(() => api('owner', 'POST', `/reports/${whole}/split`, { groups: H })), 'a signed report cannot be split directly');
+  const am = (await api('owner', 'POST', `/documents/${whole}/amend`, { reason: 'Separate reports asked for by the customer' })).id;
+  const parts = (await api('owner', 'POST', `/reports/${am}/split`, { groups: H })).ids;
+  const a2 = await sign(parts[1]), a1 = await sign(parts[0]); // the second part first: the order does not matter
+  const links = await Promise.all(C.ids.map((i) => api('owner', 'GET', `/tests/${i}`)));
+  expect(links.map((t) => t.report_id).join() === [parts[0], parts[1], parts[1]].join() && links.every((t) => t.status === 'reported'), 'after an amendment is split, every set belongs to its new report');
+  expect((await api('owner', 'GET', `/documents/${whole}`)).status === 'cancelled' && (!cube.nabl || (a1.ulr === w.ulr && a2.ulr !== w.ulr)), 'the signed report is withdrawn; the first part keeps its ULR, the second gets its own');
+  expect((await api('owner', 'GET', `/documents/${parts[1]}`)).data.amendment.of === w.number, 'both parts name the report they replace');
+  // one part of a split amendment deleted: its results wait for a report again
+  const E = await job(); await accept(E.ids);
+  const w2 = (await api('reviewer', 'POST', '/reports', { testIds: E.ids })).id; await sign(w2);
+  const am2 = (await api('owner', 'POST', `/documents/${w2}/amend`, { reason: 'Separate reports asked for' })).id;
+  const e = (await api('owner', 'POST', `/reports/${am2}/split`, { groups: [[E.ids[0]], [E.ids[1], E.ids[2]]] })).ids;
+  await sign(e[0]); await api('owner', 'DELETE', `/documents/${e[1]}`);
+  expect((await api('reviewer', 'GET', '/reports/pending-tests')).filter((t) => t.sample_id === E.sid).length === 2, 'results of a deleted part are offered for a report again');
 }
 
 console.log('\nALL CHECKS PASSED');

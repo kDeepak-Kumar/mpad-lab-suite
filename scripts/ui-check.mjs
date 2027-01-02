@@ -171,6 +171,7 @@ await ad.screenshot({ path: `${out}/admin-nabl-report.png`, fullPage: true });
   await box.getByLabel('Number of sets').last().fill('2'); await box.getByLabel('Number of sets').last().blur();
   if (!(await box.innerText()).includes('Total: 3 sets, 9 cubes')) problems.push('cube sets: total not 3 sets, 9 cubes');
   await box.scrollIntoViewIfNeeded(); await shot(ad, 'cube-sets-register');
+  await pick('How does the customer want the reports?', 'One report per grade');
   await ad.getByRole('button', { name: 'Register sample', exact: true }).last().click(); await ad.waitForTimeout(1500);
   const sheets = (await api(ad, '/tests?status=pending')).filter((t) => /^M2[05]/.test(t.set_label)).sort((a, b) => b.id - a.id).slice(0, 3).reverse();
   if (sheets.map((t) => t.set_label.slice(0, 3)).join() !== 'M20,M25,M25') problems.push(`cube sets: sheets are ${sheets.map((t) => t.set_label).join(' | ')}`);
@@ -183,6 +184,29 @@ await ad.screenshot({ path: `${out}/admin-nabl-report.png`, fullPage: true });
     if ((await ad.locator('table.grid-input tbody tr').count()) !== 3) problems.push('cube sets: sheet does not have 3 rows');
     await shot(ad, 'cube-sets-sheet');
     await ad.goto(`${base}/samples?open=${sheets[0].sample_id}`); await ad.waitForTimeout(600); await shot(ad, 'cube-sets-sample');
+    // the choice made at registration is preselected on Prepare report; the customer changes it, then asks for a split late
+    for (const t of sheets) {
+      const { observation } = await api(ad, `/tests/${t.id}`);
+      observation.grids.cubes.forEach((c, i) => Object.assign(c, { id: `C${i + 1}`, l: 150, b: 150, h: 150, mass: 8.3, load: 700 + i * 10 }));
+      const d = new Date().toLocaleDateString('en-CA');
+      await api(ad, `/tests/${t.id}/observation`, { observation, started_at: d, completed_at: d }, 'PUT');
+      await api(ad, `/tests/${t.id}/submit`, {}); await api(ad, `/tests/${t.id}/review`, { action: 'accept' });
+    }
+    await ad.goto(`${base}/reports/prepare`);
+    await ad.getByText(sheets[0].sample_code).first().click(); await ad.waitForTimeout(400);
+    const plan = ad.getByRole('list', { name: 'Reports to be created' });
+    const planText = await plan.innerText();
+    if (!/Report 1: M20 – 1 set \(3 cubes\)[\s\S]*Report 2: M25 – 2 sets \(6 cubes\)/.test(planText)) problems.push(`split: plan is "${planText}"`);
+    await shot(ad, 'split-prepare');
+    await ad.getByText('Choose myself').click(); await ad.waitForTimeout(300); await shot(ad, 'split-custom');
+    await ad.getByText('One report', { exact: true }).click();
+    await ad.getByRole('button', { name: 'Create report draft (3 tests)' }).click(); await ad.waitForURL(/documents\/\d+/);
+    await ad.getByRole('button', { name: 'Split report' }).click();
+    await ad.getByRole('dialog').getByText('Report 2:').waitFor(); await shot(ad, 'split-late');
+    await ad.getByRole('dialog').getByRole('button', { name: 'Split into 2 reports' }).click(); await ad.waitForURL(/\/reports$/);
+    const made = (await api(ad, '/documents?kind=report')).filter((d) => d.status === 'draft').sort((a, b) => b.id - a.id).slice(0, 2);
+    const grades = (await Promise.all(made.map((d) => api(ad, `/documents/${d.id}`)))).map((d) => d.data.tests.map((t) => t.header.grade).join()).sort().join(' / ');
+    if (grades !== 'M20 / M25,M25') problems.push(`split: late split gave ${grades}`);
   }
 }
 

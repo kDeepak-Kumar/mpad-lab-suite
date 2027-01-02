@@ -185,7 +185,7 @@ finance.put('/documents/:id', h(async (req) => {
       }
     }
   }
-  if (body.data && d.kind === 'report') for (const k of ['tests', 'customer', 'extra', 'testIds', 'sampleIds'] as const) delete body.data[k]; // from the lab records only
+  if (body.data && d.kind === 'report') for (const k of ['tests', 'customer', 'extra', 'testIds', 'sampleIds', 'replaces'] as const) delete body.data[k]; // from the lab records only
   let data = { ...d.data, ...(body.data ?? {}) };
   if (body.data?.custom) data.custom = (await cleanWrite(cid, req.user.roleDef, d.kind, { custom: body.data.custom }, { creating: false })).custom;
   if (body.client_id || body.site_id !== undefined || body.contact_id !== undefined) {
@@ -242,7 +242,11 @@ finance.delete('/documents/:id', h(async (req) => {
   if (d.status !== 'draft' || (d.kind === 'quote' && d.number)) {
     if (d.status !== 'draft') throw new HttpError(409, 'Only drafts can be deleted');
   }
-  if (d.kind === 'report') await db('tests').where({ report_id: d.id }).update({ report_id: null });
+  if (d.kind === 'report') {
+    await db('tests').where({ report_id: d.id }).update({ report_id: null });
+    // split from an amendment that is already signed: these results are on no valid report now, so they wait for one again
+    if (d.data.replaces) await db('tests').whereIn('id', (d.data.testIds as number[]) ?? []).whereIn('report_id', db('documents').select('id').where({ id: Number(d.data.replaces), status: 'cancelled' })).update({ status: 'accepted', report_id: null });
+  }
   await db('documents').where({ id: d.id }).update({ status: 'cancelled' });
   await audit(db, req.user, 'document', d.id, 'cancelled draft');
   return { ok: true };
@@ -396,14 +400,24 @@ finance.post('/documents/:id/issue', h(async (req) => {
       await trx('tests').whereIn('id', tids).update({ status: 'reported' });
       // results repeated from an earlier issued report keep their link to it (that report stays as issued)
       const keep = (await trx('tests as t').join('documents as o', 'o.id', 't.report_id').whereIn('t.id', tids).where('o.status', 'issued').whereNot('o.id', d.id)
-        .modify((q) => { if (d.parent_id) q.whereNot('o.id', d.parent_id as number); }).select('t.id')).map((r: { id: number }) => r.id);
+        // (an amended report, and the other reports split from its amendment, take over its results)
+        .modify((q) => { const from = d.parent_id ?? d.data.replaces; if (from) q.whereNot('o.id', Number(from)); }).select('t.id')).map((r: { id: number }) => r.id);
       await trx('tests').whereIn('id', tids.filter((x) => !keep.includes(x))).update({ report_id: d.id });
       // a sample is reported once all its tests are (28-day cubes may still be waiting)
       for (const sid of (d.data.sampleIds as number[]) ?? []) {
         const open = await trx('tests').where({ sample_id: sid }).whereNot('status', 'reported').first('id');
         if (!open) await trx('samples').where({ id: sid }).update({ status: 'reported' });
       }
-      if (d.parent_id) await trx('documents').where({ id: d.parent_id }).update({ status: 'cancelled' });
+      if (d.parent_id) {
+        await trx('documents').where({ id: d.parent_id }).update({ status: 'cancelled' });
+        // a split amendment whose other report was deleted: its results wait for a report again
+        const left = (await trx('tests').where({ company_id: cid, report_id: d.parent_id }).whereNotIn('id', tids).select('id')).map((r: { id: number }) => r.id);
+        if (left.length) {
+          const others = await trx('documents').where({ company_id: cid, kind: 'report' }).whereNot({ status: 'cancelled' }).andWhere('data', 'like', `%"replaces":${Number(d.parent_id)}%`).select('data');
+          const held = new Set(others.map((o: { data: string }) => parseJson<Record<string, any>>(o.data, {})).filter((o) => Number(o.replaces) === Number(d.parent_id)).flatMap((o) => o.testIds ?? []));
+          await trx('tests').whereIn('id', left.filter((x) => !held.has(x))).update({ status: 'accepted', report_id: null });
+        }
+      }
     }
     await audit(trx, req.user, 'document', d.id, `${d.kind} signed and issued`, { number, ulr, hash: hash.slice(0, 12), signatory: signatory!.name });
     return { number, ulr };

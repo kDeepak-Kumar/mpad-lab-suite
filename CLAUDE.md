@@ -34,6 +34,7 @@ Pull requests and other branches are NOT tested by CI. The UI and page checks ar
 - Report style: concept A (7f9b03c), default font Arial; bold only for results outside limits.
 - One NABL ULR per NABL test report, given at signing.
 - One observation sheet = one set (3 cubes of one grade and age; one steel diameter and brand). Cubes: "Cube sets" at registration (also on quick reports) takes grade, sets, casting date, age, cubes per set, size and element per line, and prefills one sheet per set. Other tests: use "Sets" at registration or "Add another set of this test".
+- Splitting reports: the customer's choice (one / per grade / per set) is taken at registration (`samples.data.reportSplit`), preselected on Prepare report, and can be changed there or later with "Split report" until signing. Parts go back to draft. A signed report is split through Amend: the first report replaces it and keeps its ULR, the others get their own (`data.replaces`).
 - Cube reports leave out length, breadth, height and density unless "Hide length, breadth, height and density" is unticked on that report draft (`options.showCubeDims`).
 - Sample material "Aggregate" matches coarse and fine aggregate tests.
 - Environmental conditions print only for cement, fly ash, GGBS, construction and drinking water.
@@ -41,6 +42,7 @@ Pull requests and other branches are NOT tested by CI. The UI and page checks ar
 - Sign-in page: the rising building (`web/src/login/scene.ts`, three.js) loads after the form, so signing in never waits for it. It lowers its own quality on slow devices, shows a still picture with reduced motion, and takes the name, logo, tagline and accreditation from Company settings.
 
 ## Recent work (newest first)
+- Split reports by grade, set or by hand, at registration, on Prepare report or on a draft
 - Cube sets by grade at registration, set switcher on the observation sheet
 - Cube reports: option to show length, breadth, height and density (hidden by default)
 - Animated sign-in page (Sunrise building)

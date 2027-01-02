@@ -15,3 +15,4 @@ export * from './validate';
 export * from './whatsapp';
 export * from './report-layout';
 export * from './report-formats';
+export * from './report-split';
