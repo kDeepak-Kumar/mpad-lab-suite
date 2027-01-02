@@ -654,6 +654,21 @@ console.log('26. Test-specific report formats, split reports, client fields, edi
     expect(mv.tests.map((t) => t.due_date).join() === [plus(today, 2), plus(today, 8), plus(today, 8)].join(), 'each cube set is due on its casting date + age');
     const one = await api('tech', 'GET', `/tests/${mv.tests[1].id}`);
     expect(one.status === 'pending' && one.observation.header.grade === 'M25' && one.observation.grids.cubes.length === 3 && one.sets.length === 3, 'observation sheet opens with the grade, casting date and 3 rows; lists the other sets');
+    // six cubes typed into one sheet: split into two sets, and the report draft they are on follows
+    const six = await api('frontdesk', 'POST', '/samples', reg([{ ...set('M30', 7, 7), rows: 6 }]));
+    const [st] = (await api('frontdesk', 'GET', `/samples/${six.id}`)).tests;
+    const so = (await api('tech', 'GET', `/tests/${st.id}`)).observation;
+    so.grids.cubes = [697.6, 728.8, 712.1, 676.4, 738.9, 814.7].map((load, i) => ({ id: `C${i + 1}`, l: 150, b: 150, h: 150, mass: 8, load }));
+    await api('tech', 'PUT', `/tests/${st.id}/observation`, { observation: so, started_at: today, completed_at: today });
+    await api('tech', 'POST', `/tests/${st.id}/submit`);
+    expect(await fail(() => api('tech', 'POST', `/tests/${st.id}/split-sets`, {})), 'a submitted sheet cannot be split by the technician');
+    await api('reviewer', 'POST', `/tests/${st.id}/review`, { action: 'accept' });
+    const sd = await api('reviewer', 'POST', '/reports', { testIds: [st.id] });
+    const sp = await api('admin', 'POST', `/tests/${st.id}/split-sets`, {});
+    const sr = (await api('owner', 'GET', `/documents/${sd.id}`)).data;
+    expect(sp.ids.length === 2 && sr.testIds.join() === sp.ids.join() && sr.tests.map((t) => t.results.avg).join() === '31.68,33.04', 'six cubes in one sheet split into two sets; the draft shows an average per set');
+    expect(await fail(() => api('admin', 'POST', `/tests/${st.id}/split-sets`, {})), 'a single set cannot be split again');
+    expect(await fail(() => api('tech', 'POST', `/tests/${mv.tests[1].id}/upgrade-sheet`)), 'a sheet on the newest version is not moved');
     expect(await fail(() => api('frontdesk', 'POST', '/samples', reg([set('M999', 5, 7)]))), 'a grade that is not on the sheet is refused');
     expect(await fail(() => api('frontdesk', 'POST', '/samples', reg([set('M20', -3, 7)]))), 'a casting date after the received date is refused');
   }

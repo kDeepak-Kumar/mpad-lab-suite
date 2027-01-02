@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { evaluateObservation, normalizeObservation, roleAllows, type ObservationInput } from '@suite/shared';
+import { carryObservation, evaluateObservation, normalizeObservation, roleAllows, splitCubeRows, type ObservationInput, type ObservationTemplate } from '@suite/shared';
 import { db, insert, now, parseJson, row, today, toJson } from '../db';
 import { allow, can, h, HttpError, isAdmin, type AuthUser, zBool } from '../auth';
 import { cleanWrite, getRole, mergeCustom } from '../meta';
@@ -246,7 +246,7 @@ lab.get('/tests', allow('test.read'), h(async (req, res) => {
       if (qs) q.andWhere((w) => w.where('s.code', 'like', `%${qs}%`).orWhere('c.name', 'like', `%${qs}%`).orWhere('k.report_name', 'like', `%${qs}%`).orWhere('k.billing_name', 'like', `%${qs}%`).orWhere('s.material', 'like', `%${qs}%`));
     });
   res.setHeader('X-Total-Count', String(Number((await base().count({ n: 't.id' }).first())?.n ?? 0)));
-  const q = base().select('t.id', 't.status', 't.due_date', 't.sample_id', 't.report_id', 't.started_at', 't.completed_at', 't.submitted_at', 't.reviewed_at', 't.review_note', 't.template_code',
+  const q = base().select('t.id', 't.status', 't.due_date', 't.sample_id', 't.report_id', 't.started_at', 't.completed_at', 't.submitted_at', 't.reviewed_at', 't.review_note', 't.template_code', 't.catalog_id',
     's.code as sample_code', 's.material', 's.accreditation', 's.received_date', 's.client_id', 'c.name as client_name', 'k.report_name', 'k.billing_name', 'k.nabl', 'u.name as assignee', 't.assigned_to', 't.observation');
   // open work: most urgent first; every status ("All"): newest first, so newly registered tests always show
   return (req.query.status ? q.orderBy([{ column: 't.due_date' }, { column: 't.id' }]) : q.orderBy('t.id', 'desc')).limit(LIST_LIMIT).then((rows: any[]) => rows.map(withSetLabel));
@@ -270,7 +270,10 @@ lab.get('/tests/:id', allow('test.read'), h(async (req) => {
   // the other sets of this test on the sample (M20, M25 …), to move between their sheets
   const sets = (await db('tests').where({ sample_id: t.sample_id, catalog_id: t.catalog_id, company_id: cid }).orderBy('id').select('id', 'status', 'observation')).map(withSetLabel);
   const qc = sample.quick ? parseJson<{ quickCustomer?: Record<string, string> }>(sample.data, {}).quickCustomer ?? null : null; // quick report: customer as typed
-  return { ...t, sample, client: qc ? { id: null, name: `${qc.name} (quick report)`, address: qc.address ?? '' } : client, site, catalog: row(catalog, []), template, equipment, users, sets,
+  // a newer version of this sheet, offered while the sheet is still open
+  const last = ['pending', 'in_progress', 'returned'].includes(t.status as string) ? (await getObsTemplate(cid, t.template_code as string)).version : null;
+  const newer_sheet = last && last > Number(t.template_version) ? last : null;
+  return { ...t, newer_sheet, sample, client: qc ? { id: null, name: `${qc.name} (quick report)`, address: qc.address ?? '' } : client, site, catalog: row(catalog, []), template, equipment, users, sets,
     enteredBy: names.get(t.entered_by as number), reviewedBy: names.get(t.reviewed_by as number),
     history: history.map((x) => ({ ...row(x, ['detail']), user: names.get(x.user_id) })) };
 }));
@@ -369,6 +372,63 @@ lab.put('/tests/:id/observation', allow('observe'), h(async (req) => {
   if ((t.status === 'returned' || (admin && !['pending', 'in_progress'].includes(t.status as string))) && changes.length) await audit(db, req.user, 'test', id, 'correction', { changes, reason: body.reason ?? '' });
   else if (changes.length || !t.observation) await audit(db, req.user, 'test', id, t.observation ? 'observation edited' : 'observation started', { changes: changes.length });
   return { results: res.results, checks: res.checks };
+}));
+/** Results and checks of a sheet as they are stored with the test. */
+function calculated(tpl: ObservationTemplate, obs: ObservationInput) {
+  const res = evaluateObservation(tpl, obs);
+  return { observation: toJson(obs), results: toJson(res.results), checks: toJson([...res.checks, ...resultChecks(tpl as never, res.results as Record<string, unknown>)]) };
+}
+/** Move an open sheet to the newest version of its template; readings are carried over. */
+lab.post('/tests/:id/upgrade-sheet', allow('observe'), h(async (req) => {
+  const cid = req.user.company_id, id = Number(req.params.id);
+  const t = row(await db('tests').where({ id, company_id: cid }).first(), ['observation']);
+  if (!t) throw new HttpError(404, 'Test not found');
+  if (!['pending', 'in_progress', 'returned'].includes(t.status as string)) throw new HttpError(409, 'This observation sheet is locked. Ask the reviewer to return it for correction.');
+  const tpl = await getObsTemplate(cid, t.template_code as string);
+  if (tpl.version <= Number(t.template_version)) throw new HttpError(409, 'This sheet is already the newest version');
+  const old = t.observation as ObservationInput | null;
+  await db('tests').where({ id }).update({ template_version: tpl.version, ...(old ? calculated(tpl, carryObservation(tpl, old)) : {}) });
+  await audit(db, req.user, 'test', id, 'moved to the new observation sheet', { from: t.template_version, to: tpl.version, ...(old ? { before: old } : {}) });
+  return { version: tpl.version };
+}));
+/**
+ * Cubes of several sets typed into one sheet: keep the first three here and give every further three their own sheet
+ * (same heading, machine, dates and status), so each set gets its own average. A report draft the sheet is on takes them in.
+ */
+lab.post('/tests/:id/split-sets', allow('observe'), h(async (req) => {
+  const cid = req.user.company_id, id = Number(req.params.id);
+  const { reason } = z.object({ reason: z.string().max(500).optional() }).parse(req.body ?? {});
+  const raw = await db('tests').where({ id, company_id: cid }).first();
+  if (!raw) throw new HttpError(404, 'Test not found');
+  const open = ['pending', 'in_progress', 'returned'].includes(raw.status);
+  if (!open && !(isAdmin(req.user) && raw.status !== 'reported')) throw new HttpError(409, 'This observation sheet is locked. Ask the reviewer to return it for correction.');
+  if (raw.template_code !== 'CUBE-COMP') throw new HttpError(400, 'Only cube sheets can be split into sets');
+  const tpl = await getObsTemplate(cid, raw.template_code, raw.template_version);
+  const obs = parseJson<ObservationInput | null>(raw.observation, null);
+  const parts = splitCubeRows(obs?.grids?.cubes ?? []);
+  if (!obs || !parts) throw new HttpError(400, 'This sheet has one set of cubes only');
+  const doc = raw.report_id ? row(await db('documents').where({ id: raw.report_id, company_id: cid }).first(), ['data']) : null;
+  if (doc && ['review', 'verified', 'issued'].includes(doc.status as string)) throw new HttpError(409, 'The report with these cubes is already sent for verification. Send it back to draft first.');
+  const onDraft = doc?.status === 'draft' ? doc : null;
+  const { id: _id, ...copy } = raw;
+  const ids = await db.transaction(async (trx) => {
+    const changed = await trx('tests').where({ id, status: raw.status }).update(calculated(tpl, { ...obs, grids: { ...obs.grids, cubes: parts[0] } }));
+    if (!changed) throw new HttpError(409, 'This sheet changed in the meantime. Reload it and try again.');
+    const made = [id];
+    for (const p of parts.slice(1)) {
+      const nid = await insert(trx, 'tests', { ...copy, ...calculated(tpl, { ...obs, grids: { ...obs.grids, cubes: p } }), created_at: now() });
+      await audit(trx, req.user, 'test', nid, 'set split off', { from: id });
+      made.push(nid);
+    }
+    if (onDraft) {
+      const data = onDraft.data as Record<string, unknown>;
+      await trx('documents').where({ id: onDraft.id }).update({ data: toJson({ ...data, testIds: [...new Set([...((data.testIds ?? []) as number[]).map(Number), ...made])] }), updated_at: now() });
+    }
+    await audit(trx, req.user, 'test', id, 'split into sets', { into: made, reason: reason ?? '', before: obs.grids.cubes });
+    return made;
+  });
+  const report = onDraft && raw.status === 'accepted' ? { id: onDraft.id, ...(await refreshDraft(cid, onDraft.id as number)) } : null;
+  return { ids, report };
 }));
 /** What this test shows on the report (template default unless switched here). Allowed until the report is issued. */
 lab.put('/tests/:id/report-options', h(async (req) => {
@@ -492,8 +552,9 @@ lab.post('/reports', allow('reportPrepare'), h(async (req) => {
   for (const g of groups) ids.push(await draftReport(req, g));
   return { id: ids[0], ids };
 }));
-lab.post('/reports/:id/refresh', allow('reportPrepare'), h(async (req) => {
-  const cid = req.user.company_id, id = Number(req.params.id);
+lab.post('/reports/:id/refresh', allow('reportPrepare'), h(async (req) => refreshDraft(req.user.company_id, Number(req.params.id))));
+/** Read the results of a report draft again. */
+async function refreshDraft(cid: number, id: number) {
   const d = row(await db('documents').where({ id, company_id: cid, kind: 'report' }).first(), ['data']);
   if (!d) throw new HttpError(404, 'Report not found');
   if (!['draft'].includes(d.status as string)) throw new HttpError(409, 'Only draft reports can be refreshed');
@@ -506,7 +567,7 @@ lab.post('/reports/:id/refresh', allow('reportPrepare'), h(async (req) => {
   next.layout = prev?.edited ? prev : buildLayout({ data: next as never });
   await db('documents').where({ id }).update({ data: toJson(next), updated_at: now() });
   return { ok: true, layoutKept: Boolean(prev?.edited) };
-}));
+}
 /**
  * Split a report that is not signed yet, for a customer who asks for separate reports late. The draft keeps the first
  * group; every other group becomes a new draft. All of them go back to draft, so each is verified again. A draft that
